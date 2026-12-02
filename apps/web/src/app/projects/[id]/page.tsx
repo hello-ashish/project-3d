@@ -129,6 +129,14 @@ const CAMERA_PRESETS: ReadonlyArray<{ id: CameraPresetType; label: string }> = [
 export default function ProjectWorkspacePage() {
   const params = useParams<{ id: string }>();
   const projectId = params?.id ?? "";
+  return (
+    <AuthGuard>
+      <ProjectWorkspaceContent projectId={projectId} />
+    </AuthGuard>
+  );
+}
+
+function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
   const toast = useToast();
 
   const detailQuery = useProjectDetailQuery(projectId);
@@ -639,8 +647,7 @@ export default function ProjectWorkspacePage() {
   };
 
   return (
-    <AuthGuard>
-      <ErrorBoundary fallbackTitle="WORKSPACE RENDERING FAULT">
+    <ErrorBoundary fallbackTitle="WORKSPACE RENDERING FAULT">
         {detailQuery.isLoading ? (
           <div className="flex h-screen w-screen items-center justify-center bg-stark-canvas p-6">
             <div className="w-full max-w-md">
@@ -1652,6 +1659,5 @@ export default function ProjectWorkspacePage() {
           })()
         )}
       </ErrorBoundary>
-    </AuthGuard>
   );
 }

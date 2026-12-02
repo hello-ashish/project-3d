@@ -9,10 +9,13 @@ import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import {
   computeCameraPresetPose,
+  translateCameraAlongAxis,
   type CameraPresetPose,
 } from "./camera-framing-math";
 
 export { computeCameraPresetPose, type CameraPresetPose };
+
+const INITIAL_CAMERA_POS: [number, number, number] = [4.5, 3.2, 5.5];
 
 interface CameraRigProps {
   sceneBoundsBox: THREE.Box3 | null;
@@ -27,13 +30,16 @@ export function CameraRig({
   getSelectedWorldBox,
   getSceneWorldBox,
 }: CameraRigProps) {
-  const {
-    cameraMode,
-    cameraCommand,
-    activeTool,
-    isDraggingGizmo,
-    clearCameraCommand,
-  } = useWorkspaceStore();
+  const cameraMode = useWorkspaceStore((s) => s.cameraMode);
+  const cameraCommand = useWorkspaceStore((s) => s.cameraCommand);
+  const cameraAxisCommand = useWorkspaceStore((s) => s.cameraAxisCommand);
+  const activeTool = useWorkspaceStore((s) => s.activeTool);
+  const isDraggingGizmo = useWorkspaceStore((s) => s.isDraggingGizmo);
+  const clearCameraCommand = useWorkspaceStore((s) => s.clearCameraCommand);
+  const clearCameraAxisCommand = useWorkspaceStore(
+    (s) => s.clearCameraAxisCommand
+  );
+  const syncCameraPosition = useWorkspaceStore((s) => s.syncCameraPosition);
 
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const { camera, size } = useThree();
@@ -71,6 +77,14 @@ export function CameraRig({
   };
 
   const lastHandledSeqRef = useRef<number>(-1);
+  const lastHandledAxisSeqRef = useRef<number>(-1);
+  const lastSyncedPosRef = useRef<{ x: number; y: number; z: number }>({
+    x: 4.5,
+    y: 3.2,
+    z: 5.5,
+  });
+  const lastSyncTimestampRef = useRef<number>(0);
+  const suppressSyncUntilMsRef = useRef<number>(0);
   const transitionRef = useRef<{
     target: THREE.Vector3;
     position: THREE.Vector3;
@@ -177,10 +191,97 @@ export function CameraRig({
     };
   }, [cameraCommand, clearCameraCommand, camera]);
 
-  useFrame((_, delta) => {
+  // Apply explicit X/Y/Z axis slide changes cleanly to both camera position and OrbitControls target.
+  useEffect(() => {
+    if (!cameraAxisCommand) return;
+    if (cameraAxisCommand.seq === lastHandledAxisSeqRef.current) {
+      clearCameraAxisCommand();
+      return;
+    }
+    lastHandledAxisSeqRef.current = cameraAxisCommand.seq;
+    const { x, y, z } = cameraAxisCommand;
+    clearCameraAxisCommand();
+
+    transitionRef.current = null;
+    suppressSyncUntilMsRef.current = performance.now() + 180;
+    const controls = controlsRef.current;
+
+    // Flush any residual OrbitControls damping inertia before translating camera cleanly.
+    if (controls) {
+      const wasDamping = controls.enableDamping;
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = wasDamping;
+    }
+
+    const currentTarget = controls?.target ?? savedPoseRef.current.target;
+    let nextPos = {
+      x: camera.position.x,
+      y: camera.position.y,
+      z: camera.position.z,
+    };
+    let nextTarget = {
+      x: currentTarget.x,
+      y: currentTarget.y,
+      z: currentTarget.z,
+    };
+
+    for (const [axis, nextVal] of [
+      ["x", x],
+      ["y", y],
+      ["z", z],
+    ] as const) {
+      if (typeof nextVal === "number" && Number.isFinite(nextVal)) {
+        const step = translateCameraAlongAxis(nextPos, nextTarget, axis, nextVal);
+        nextPos = step.position;
+        nextTarget = step.target;
+      }
+    }
+
+    camera.position.set(nextPos.x, nextPos.y, nextPos.z);
+    savedPoseRef.current.position.copy(camera.position);
+    savedPoseRef.current.target.set(nextTarget.x, nextTarget.y, nextTarget.z);
+
+    if (controls) {
+      const wasDamping = controls.enableDamping;
+      controls.enableDamping = false;
+      controls.target.copy(savedPoseRef.current.target);
+      controls.update();
+      controls.enableDamping = wasDamping;
+    } else {
+      camera.lookAt(savedPoseRef.current.target);
+    }
+    camera.updateProjectionMatrix();
+
+    lastSyncedPosRef.current = {
+      x: Number(camera.position.x.toFixed(2)),
+      y: Number(camera.position.y.toFixed(2)),
+      z: Number(camera.position.z.toFixed(2)),
+    };
+  }, [cameraAxisCommand, clearCameraAxisCommand, camera]);
+
+  useFrame((state, delta) => {
     const controls = controlsRef.current;
     const goal = transitionRef.current;
     if (!controls) return;
+
+    const syncLivePosition = (force: boolean) => {
+      if (!force && performance.now() < suppressSyncUntilMsRef.current) return;
+      const rx = Number(camera.position.x.toFixed(2));
+      const ry = Number(camera.position.y.toFixed(2));
+      const rz = Number(camera.position.z.toFixed(2));
+      const prev = lastSyncedPosRef.current;
+      const moved =
+        Math.abs(prev.x - rx) >= 0.02 ||
+        Math.abs(prev.y - ry) >= 0.02 ||
+        Math.abs(prev.z - rz) >= 0.02;
+      if (!moved) return;
+      const nowMs = state.clock.elapsedTime * 1000;
+      if (!force && nowMs - lastSyncTimestampRef.current < 60) return;
+      lastSyncTimestampRef.current = nowMs;
+      lastSyncedPosRef.current = { x: rx, y: ry, z: rz };
+      syncCameraPosition({ x: rx, y: ry, z: rz });
+    };
 
     if (!goal) {
       savedPoseRef.current.position.copy(camera.position);
@@ -188,6 +289,7 @@ export function CameraRig({
       if (camera instanceof THREE.OrthographicCamera) {
         savedPoseRef.current.orthoZoom = camera.zoom;
       }
+      syncLivePosition(false);
       return;
     }
 
@@ -232,6 +334,9 @@ export function CameraRig({
       savedPoseRef.current.position.copy(camera.position);
       savedPoseRef.current.target.copy(controls.target);
       transitionRef.current = null;
+      syncLivePosition(true);
+    } else {
+      syncLivePosition(false);
     }
   });
 
@@ -253,7 +358,7 @@ export function CameraRig({
       {cameraMode === "perspective" ? (
         <PerspectiveCamera
           makeDefault
-          position={[4.5, 3.2, 5.5]}
+          position={INITIAL_CAMERA_POS}
           fov={50}
           near={0.01}
           far={2000}
@@ -261,7 +366,7 @@ export function CameraRig({
       ) : (
         <OrthographicCamera
           makeDefault
-          position={[4.5, 3.2, 5.5]}
+          position={INITIAL_CAMERA_POS}
           zoom={70}
           near={-1000}
           far={2000}

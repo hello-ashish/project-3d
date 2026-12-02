@@ -61,6 +61,14 @@ import {
 } from "@/stores/workspace-store";
 
 export default function ProjectsDashboardPage() {
+  return (
+    <DashboardShell>
+      <ProjectsDashboardContent />
+    </DashboardShell>
+  );
+}
+
+function ProjectsDashboardContent() {
   const router = useRouter();
   const toast = useToast();
 
@@ -170,7 +178,7 @@ export default function ProjectsDashboardPage() {
   };
 
   return (
-    <DashboardShell>
+    <>
       <div className="mx-auto flex max-w-7xl flex-col gap-6">
         {/* Top Studio Hero / Welcome Banner */}
         <section className="flex flex-col justify-between gap-4 rounded-starkLg border border-stark-border bg-stark-surface/90 p-5 md:flex-row md:items-center">
@@ -705,6 +713,6 @@ export default function ProjectsDashboardPage() {
         project={deleteTarget}
         onClose={() => setDeleteTarget(null)}
       />
-    </DashboardShell>
+    </>
   );
 }

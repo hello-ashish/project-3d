@@ -49,6 +49,7 @@ import {
   type ViewportAppearance,
   type ViewportViewingMode,
 } from "@/stores/workspace-store";
+import { CameraAxisSliders } from "./CameraAxisSliders";
 import { CameraFrustums } from "./CameraFrustums";
 import { CameraRig } from "./CameraRig";
 import {
@@ -1993,61 +1994,64 @@ export function StarkViewport3D({
         );
       })()}
 
-      {/* Top-right Four Viewing Modes & Appearance Switcher (Advanced Mode) */}
-      {interactionMode === "advanced" && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="absolute right-3 top-3 z-20 flex flex-col items-end gap-1"
-        >
-          <div className="flex flex-wrap items-center gap-0.5 border border-stark-accent/60 bg-stark-canvas/95 p-0.5 font-mono text-[10px] shadow">
-            <span className="flex items-center gap-1 px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-stark-dim">
-              <Layers className="h-3 w-3 text-stark-accent" />
-              <span className="hidden sm:inline">Mode</span>
-            </span>
-            {viewingModes.map((m) => {
-              const active = viewingMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setViewingMode(m.id)}
-                  className={`px-2 py-0.5 uppercase tracking-wide transition-colors ${active
-                    ? "bg-stark-accent text-stark-canvas font-semibold"
-                    : "text-stark-muted hover:bg-stark-panel hover:text-stark-text"
-                    }`}
-                >
-                  {m.label}
-                </button>
-              );
-            })}
+      {/* Top-right Viewport HUD Stack: Modes, Camera X/Y/Z Axis Slide Bars, Measure & Clip */}
+      <div className="pointer-events-none absolute right-3 top-3 z-20 flex flex-col items-end gap-1.5">
+        {interactionMode === "advanced" && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex flex-col items-end gap-1"
+          >
+            <div className="flex flex-wrap items-center gap-0.5 border border-stark-accent/60 bg-stark-canvas/95 p-0.5 font-mono text-[10px] shadow">
+              <span className="flex items-center gap-1 px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-stark-dim">
+                <Layers className="h-3 w-3 text-stark-accent" />
+                <span className="hidden sm:inline">Mode</span>
+              </span>
+              {viewingModes.map((m) => {
+                const active = viewingMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setViewingMode(m.id)}
+                    className={`px-2 py-0.5 uppercase tracking-wide transition-colors ${active
+                      ? "bg-stark-accent text-stark-canvas font-semibold"
+                      : "text-stark-muted hover:bg-stark-panel hover:text-stark-text"
+                      }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-0.5 border border-stark-borderStrong bg-stark-canvas/90 p-0.5 font-mono text-[10px] shadow">
+              {appearancePresets.map((preset) => {
+                const active = viewportAppearance === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setViewportAppearance(preset.id)}
+                    className={`px-1.5 py-0.5 text-[9px] uppercase tracking-wide transition-colors ${active
+                      ? "bg-stark-accentMuted text-stark-accent font-semibold"
+                      : "text-stark-muted hover:bg-stark-panel hover:text-stark-text"
+                      }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-0.5 border border-stark-borderStrong bg-stark-canvas/90 p-0.5 font-mono text-[10px] shadow">
-            {appearancePresets.map((preset) => {
-              const active = viewportAppearance === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => setViewportAppearance(preset.id)}
-                  className={`px-1.5 py-0.5 text-[9px] uppercase tracking-wide transition-colors ${active
-                    ? "bg-stark-accentMuted text-stark-accent font-semibold"
-                    : "text-stark-muted hover:bg-stark-panel hover:text-stark-text"
-                    }`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+        )}
 
-      {/* Measure Tool Overlay */}
-      {activeTool === "measure" && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="absolute right-3 top-12 z-20 flex flex-col gap-1.5 border border-stark-accent/60 bg-stark-canvas/95 p-2.5 font-mono text-[11px]"
-        >
+        {webglSupported && <CameraAxisSliders />}
+
+        {/* Measure Tool Overlay */}
+        {activeTool === "measure" && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex flex-col gap-1.5 border border-stark-accent/60 bg-stark-canvas/95 p-2.5 font-mono text-[11px]"
+          >
           <div className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-1.5 font-semibold text-stark-accent">
               <Ruler className="h-3.5 w-3.5" />
@@ -2109,12 +2113,12 @@ export function StarkViewport3D({
         </div>
       )}
 
-      {/* Clip Plane Quick HUD */}
-      {(activeTool === "clip" || clipPlane.enabled) && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="absolute right-3 top-28 z-20 flex flex-col gap-1.5 border border-stark-borderStrong bg-stark-canvas/95 p-2.5 font-mono text-[10px]"
-        >
+        {/* Clip Plane Quick HUD */}
+        {(activeTool === "clip" || clipPlane.enabled) && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex flex-col gap-1.5 border border-stark-borderStrong bg-stark-canvas/95 p-2.5 font-mono text-[10px]"
+          >
           <div className="flex items-center justify-between gap-3">
             <span className="font-semibold uppercase text-stark-accent">
               Clip Plane
@@ -2175,6 +2179,7 @@ export function StarkViewport3D({
           </div>
         </div>
       )}
+      </div>
 
       {/* Pending Annotation Popover */}
       {pendingAnnotationPos && (

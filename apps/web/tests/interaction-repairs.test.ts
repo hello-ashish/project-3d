@@ -4,7 +4,9 @@ import * as THREE from "three";
 
 import {
   computeCameraPresetPose,
+  computeCameraSliderRange,
   computeThumbnailCameraFraming,
+  translateCameraAlongAxis,
 } from "../src/components/viewport/camera-framing-math.ts";
 import {
   computeCornerResizeResult,
@@ -206,4 +208,44 @@ test("Test 2 & 3: thumbnail framing and Persp/Ortho focus computation keep objec
     viewportHeight: 720,
   });
   assert.ok(orthoPose.orthoZoom !== null && orthoPose.orthoZoom > 10);
+});
+
+test("Camera X/Y/Z axis sliders translate position and target equally and sync store cleanly", () => {
+  const stepX = translateCameraAlongAxis(
+    { x: 4.5, y: 3.2, z: 5.5 },
+    { x: 0, y: 0, z: 0 },
+    "x",
+    7.5
+  );
+  assert.deepEqual(stepX.position, { x: 7.5, y: 3.2, z: 5.5 });
+  assert.deepEqual(stepX.target, { x: 3, y: 0, z: 0 });
+
+  const stepY = translateCameraAlongAxis(stepX.position, stepX.target, "y", 6.2);
+  assert.deepEqual(stepY.position, { x: 7.5, y: 6.2, z: 5.5 });
+  assert.deepEqual(stepY.target, { x: 3, y: 3, z: 0 });
+
+  const stepZ = translateCameraAlongAxis(stepY.position, stepY.target, "z", -2.5);
+  assert.deepEqual(stepZ.position, { x: 7.5, y: 6.2, z: -2.5 });
+  assert.deepEqual(stepZ.target, { x: 3, y: 3, z: -8 });
+
+  assert.deepEqual(computeCameraSliderRange(4.5), [-20, 20]);
+  assert.deepEqual(computeCameraSliderRange(24), [-30, 30]);
+
+  const store = useWorkspaceStore.getState();
+  store.setCameraAxisPosition("x", 9.25);
+  const afterX = useWorkspaceStore.getState();
+  assert.equal(afterX.cameraPosition.x, 9.25);
+  assert.equal(afterX.cameraAxisCommand?.x, 9.25);
+  store.setCameraAxisPosition("y", 6.0);
+  const afterY = useWorkspaceStore.getState();
+  assert.equal(afterY.cameraAxisCommand?.x, 9.25);
+  assert.equal(afterY.cameraAxisCommand?.y, 6.0);
+  store.clearCameraAxisCommand();
+
+  store.syncCameraPosition({ x: 1.5, y: 2.5, z: 3.5 });
+  assert.deepEqual(useWorkspaceStore.getState().cameraPosition, {
+    x: 1.5,
+    y: 2.5,
+    z: 3.5,
+  });
 });

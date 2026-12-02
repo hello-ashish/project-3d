@@ -1,20 +1,18 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 
 import { LoadingFrame } from "@/components/feedback/LoadingFrame";
 import { useSessionQuery } from "@/lib/queries";
 
 export function AuthGuard({ children }: { children: ReactNode }) {
-  const router = useRouter();
   const { data, isLoading, isError } = useSessionQuery();
 
   useEffect(() => {
-    if (!isLoading && (isError || !data)) {
-      router.replace("/login");
+    if (!isLoading && (isError || !data) && typeof window !== "undefined") {
+      window.location.replace("/login?session=expired");
     }
-  }, [isLoading, isError, data, router]);
+  }, [isLoading, isError, data]);
 
   if (isLoading) {
     return (

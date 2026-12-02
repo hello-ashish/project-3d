@@ -156,6 +156,13 @@ interface WorkspaceUiState {
 
   // 3D Viewport camera & representation display settings
   cameraMode: CameraMode;
+  cameraPosition: { x: number; y: number; z: number };
+  cameraAxisCommand: {
+    x?: number;
+    y?: number;
+    z?: number;
+    seq: number;
+  } | null;
   cameraCommand: { type: CameraPresetType; seq: number } | null;
   doubleClickFocusEnabled: boolean;
   showInteractionDiagnostics: boolean;
@@ -258,6 +265,9 @@ interface WorkspaceUiState {
   toggleCameras: () => void;
 
   setCameraMode: (mode: CameraMode) => void;
+  setCameraAxisPosition: (axis: "x" | "y" | "z", value: number) => void;
+  clearCameraAxisCommand: () => void;
+  syncCameraPosition: (position: { x: number; y: number; z: number }) => void;
   triggerCameraCommand: (type: CameraPresetType) => void;
   clearCameraCommand: () => void;
   setDoubleClickFocusEnabled: (enabled: boolean) => void;
@@ -396,6 +406,8 @@ export const useWorkspaceStore = create<WorkspaceUiState>((set) => ({
   showCameras: false,
 
   cameraMode: "perspective",
+  cameraPosition: { x: 4.5, y: 3.2, z: 5.5 },
+  cameraAxisCommand: null,
   cameraCommand: null,
   doubleClickFocusEnabled: false,
   showInteractionDiagnostics: false,
@@ -623,6 +635,35 @@ export const useWorkspaceStore = create<WorkspaceUiState>((set) => ({
   toggleCameras: () => set((s) => ({ showCameras: !s.showCameras })),
 
   setCameraMode: (cameraMode) => set({ cameraMode }),
+  setCameraAxisPosition: (axis, value) =>
+    set((s) => {
+      const safe = Number.isFinite(value) ? Number(value.toFixed(2)) : s.cameraPosition[axis];
+      const prevCmd = s.cameraAxisCommand;
+      return {
+        cameraPosition: { ...s.cameraPosition, [axis]: safe },
+        cameraAxisCommand: {
+          x: axis === "x" ? safe : prevCmd?.x,
+          y: axis === "y" ? safe : prevCmd?.y,
+          z: axis === "z" ? safe : prevCmd?.z,
+          seq: (prevCmd?.seq ?? 0) + 1,
+        },
+      };
+    }),
+  clearCameraAxisCommand: () => set({ cameraAxisCommand: null }),
+  syncCameraPosition: (position) =>
+    set((s) => {
+      const rx = Number(position.x.toFixed(2));
+      const ry = Number(position.y.toFixed(2));
+      const rz = Number(position.z.toFixed(2));
+      if (
+        Math.abs(s.cameraPosition.x - rx) < 0.01 &&
+        Math.abs(s.cameraPosition.y - ry) < 0.01 &&
+        Math.abs(s.cameraPosition.z - rz) < 0.01
+      ) {
+        return s;
+      }
+      return { cameraPosition: { x: rx, y: ry, z: rz } };
+    }),
   triggerCameraCommand: (type) =>
     set((s) => ({
       cameraCommand: { type, seq: (s.cameraCommand?.seq ?? 0) + 1 },

@@ -101,6 +101,55 @@ export function computeCameraPresetPose(params: {
   return { target: center, position, orthoZoom };
 }
 
+export interface CameraAxisPosition {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type CameraSlideAxis = "x" | "y" | "z";
+
+/**
+ * Translates camera position and OrbitControls target equally along a single world axis
+ * so sliding X, Y, or Z glides the view smoothly without unintended rotation or gimbal flips.
+ */
+export function translateCameraAlongAxis(
+  currentPosition: CameraAxisPosition,
+  currentTarget: CameraAxisPosition,
+  axis: CameraSlideAxis,
+  nextValue: number
+): { position: CameraAxisPosition; target: CameraAxisPosition } {
+  const safeValue = Number.isFinite(nextValue) ? nextValue : currentPosition[axis];
+  const delta = safeValue - currentPosition[axis];
+  return {
+    position: {
+      ...currentPosition,
+      [axis]: safeValue,
+    },
+    target: {
+      ...currentTarget,
+      [axis]: currentTarget[axis] + delta,
+    },
+  };
+}
+
+/**
+ * Returns symmetric [min, max] bounds for a camera axis slider, expanding cleanly
+ * whenever the current coordinate moves beyond the default span.
+ */
+export function computeCameraSliderRange(
+  value: number,
+  baseExtent = 20
+): [number, number] {
+  const safeBase = Math.max(5, baseExtent);
+  const absVal = Number.isFinite(value) ? Math.abs(value) : 0;
+  if (absVal <= safeBase - 2) {
+    return [-safeBase, safeBase];
+  }
+  const expanded = Math.min(500, Math.ceil((absVal + 5) / 10) * 10);
+  return [-expanded, expanded];
+}
+
 export interface ThumbnailFraming {
   cameraPosition: THREE.Vector3;
   lookAt: THREE.Vector3;

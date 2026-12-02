@@ -1,11 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 const SESSION_COOKIE = "stark_session";
+const CSRF_COOKIE = "stark_csrf";
 const AUTH_PAGES = ["/login", "/register"];
 const PROTECTED_PREFIXES = ["/projects", "/system"];
 
 export function middleware(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  const { pathname, searchParams } = request.nextUrl;
   const hasSessionCookie = Boolean(request.cookies.get(SESSION_COOKIE)?.value);
 
   if (pathname === "/") {
@@ -14,6 +15,12 @@ export function middleware(request: NextRequest) {
   }
 
   if (AUTH_PAGES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
+    if (searchParams.get("session") === "expired") {
+      const response = NextResponse.next();
+      response.cookies.delete(SESSION_COOKIE);
+      response.cookies.delete(CSRF_COOKIE);
+      return response;
+    }
     if (hasSessionCookie) {
       return NextResponse.redirect(new URL("/projects", request.url));
     }
