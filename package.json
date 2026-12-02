@@ -1,0 +1,16 @@
+{
+  "name": "stark-interface",
+  "version": "0.1.0",
+  "private": true,
+  "description": "STARK INTERFACE — Spatial Engineering & 3D Scene Reconstruction Platform",
+  "workspaces": [
+    "apps/web",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace=@stark/web run dev",
+    "build:web": "npm --workspace=@stark/web run build",
+    "lint:web": "npm --workspace=@stark/web run lint",
+    "typecheck": "npm --workspaces --if-present run typecheck"
+  }
+}

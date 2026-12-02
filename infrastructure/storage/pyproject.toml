@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stark-storage"
+version = "0.1.0"
+description = "Pluggable storage adapter interface for STARK INTERFACE"
+requires-python = ">=3.11"
+dependencies = [
+    "boto3>=1.35.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["stark_storage*"]

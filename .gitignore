@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Next.js
+apps/web/.next/
+apps/web/out/
+apps/web/next-env.d.ts
+
+# Environment files
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Local development storage & logs
+infrastructure/storage/data/*
+!infrastructure/storage/data/.gitkeep
+*.log
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/

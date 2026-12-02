@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stark-worker-tasks"
+version = "0.1.0"
+description = "Core Celery worker application and diagnostic tasks for STARK INTERFACE"
+requires-python = ">=3.11"
+dependencies = [
+    "celery[redis]>=5.4.0",
+    "packaging>=24.0",
+    "redis>=5.2.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["stark_worker_tasks*"]

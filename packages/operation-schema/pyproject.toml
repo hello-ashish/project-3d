@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stark-operation-schema"
+version = "0.1.0"
+description = "Deterministic edit operation contracts for STARK INTERFACE"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.7.0",
+    "stark-shared-types>=0.1.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["python"]

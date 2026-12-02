@@ -1,0 +1,10 @@
+node_modules/
+.venv/
+venv/
+.next/
+__pycache__/
+*.pyc
+.git/
+.pytest_cache/
+infrastructure/storage/data/*
+!infrastructure/storage/data/.gitkeep

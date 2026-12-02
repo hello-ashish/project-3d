@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stark-worker-ai"
+version = "0.1.0"
+description = "AI inference worker boundary package for STARK INTERFACE (Phase 2+)"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["stark_worker_ai*"]

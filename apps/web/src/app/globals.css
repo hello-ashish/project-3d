@@ -1,0 +1,115 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+
+  /* Application backgrounds & surface depth (Space-separated RGB for alpha support) */
+  --stark-canvas-rgb: 10 12 16;          /* #0a0c10 Near-black 3D studio canvas */
+  --stark-surface-rgb: 16 19 25;         /* #101319 Primary sidebar & header */
+  --stark-panel-rgb: 22 26 34;           /* #161a22 Secondary panel & card */
+  --stark-elevated-rgb: 30 35 46;        /* #1e232e Elevated / hover / popover surface */
+  --stark-hover-rgb: 37 44 58;           /* #252c3a Interactive hover surface */
+
+  /* Borders & dividers */
+  --stark-border-rgb: 40 48 64;          /* #283040 Subtle hairline border */
+  --stark-border-strong-rgb: 58 69 92;   /* #3a455c Focused / input border */
+
+  /* Typography hierarchy */
+  --stark-text-rgb: 238 242 248;         /* #eef2f8 Crisp off-white primary text */
+  --stark-muted-rgb: 152 163 182;        /* #98a3b6 Secondary readable text */
+  --stark-dim-rgb: 102 114 136;          /* #667288 Technical labels & muted hints */
+
+  /* Restrained Electric Blue & Cyan accents */
+  --stark-accent-rgb: 56 189 248;        /* #38bdf8 Precision cyan */
+  --stark-accent-strong-rgb: 37 99 235;  /* #2563eb Electric blue primary CTA */
+  --stark-accent-muted-rgb: 14 55 82;    /* #0e3752 Subtle cyan selection tint */
+
+  /* Semantic status */
+  --stark-ok-rgb: 16 185 129;            /* #10b981 Emerald */
+  --stark-warn-rgb: 245 158 11;          /* #f59e0b Amber */
+  --stark-fault-rgb: 239 68 68;          /* #ef4444 Red */
+
+  /* Geometry & shadows */
+  --stark-radius-sm: 6px;
+  --stark-radius-md: 8px;
+  --stark-radius-lg: 12px;
+}
+
+/* Future Light Theme Ready */
+[data-theme="light"] {
+  color-scheme: light;
+  --stark-canvas-rgb: 244 246 250;
+  --stark-surface-rgb: 255 255 255;
+  --stark-panel-rgb: 248 250 252;
+  --stark-elevated-rgb: 241 245 249;
+  --stark-hover-rgb: 226 232 240;
+  --stark-border-rgb: 218 224 234;
+  --stark-border-strong-rgb: 185 196 212;
+  --stark-text-rgb: 15 23 42;
+  --stark-muted-rgb: 71 85 105;
+  --stark-dim-rgb: 100 116 139;
+  --stark-accent-rgb: 2 132 199;
+  --stark-accent-strong-rgb: 37 99 235;
+  --stark-accent-muted-rgb: 224 242 254;
+}
+
+* {
+  box-sizing: border-box;
+  border-color: rgb(var(--stark-border-rgb));
+}
+
+html,
+body {
+  height: 100%;
+  background-color: rgb(var(--stark-canvas-rgb));
+  color: rgb(var(--stark-text-rgb));
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--stark-accent-rgb) / 0.85);
+  outline-offset: 2px;
+}
+
+.stark-grid-bg {
+  background-image:
+    linear-gradient(to right, rgb(var(--stark-accent-rgb) / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(var(--stark-accent-rgb) / 0.035) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.stark-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--stark-border-rgb));
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--stark-border-strong-rgb));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

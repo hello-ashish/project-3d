@@ -1,0 +1,104 @@
+name: STARK INTERFACE CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  frontend:
+    name: Frontend Lint, Typecheck, Tests & Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install workspace dependencies
+        working-directory: .
+        run: npm ci
+      - name: Run ESLint
+        run: npm run lint
+      - name: Run TypeScript type check
+        run: npm run typecheck
+      - name: Run Frontend Unit & Workflow Tests
+        run: npm test
+      - name: Build Next.js production bundle
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+          INTERNAL_API_URL: http://localhost:8000
+        run: npm run build
+
+  backend:
+    name: Backend Syntax, Migrations & Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: stark_ci
+          POSTGRES_USER: stark_ci
+          POSTGRES_PASSWORD: stark_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U stark_ci -d stark_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./packages/shared-types/python ./packages/scene-schema/python ./packages/operation-schema/python ./infrastructure/storage
+          pip install -r apps/api/requirements.txt
+          pip install pytest httpx
+      - name: Verify Python bytecode syntax
+        run: python -m compileall -q apps/api/app workers
+      - name: Validate Alembic database migrations
+        working-directory: apps/api
+        env:
+          DATABASE_URL: postgresql+psycopg://stark_ci:stark_ci_password@localhost:5432/stark_ci
+        run: alembic upgrade head
+      - name: Run Backend & End-to-End API Tests
+        working-directory: apps/api
+        env:
+          ENVIRONMENT: test
+          DATABASE_URL: postgresql+psycopg://stark_ci:stark_ci_password@localhost:5432/stark_ci
+          REDIS_URL: redis://localhost:6379/0
+          CELERY_BROKER_URL: redis://localhost:6379/0
+          CELERY_RESULT_BACKEND: redis://localhost:6379/1
+          STORAGE_BACKEND: local
+          STORAGE_LOCAL_ROOT: /tmp/stark_ci_storage
+        run: pytest -v tests
+
+  docker-build:
+    name: Verify Production Container Builds
+    runs-on: ubuntu-latest
+    needs: [frontend, backend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -f infrastructure/docker/api.Dockerfile -t stark-api:ci .
+      - name: Build Worker image
+        run: docker build -f infrastructure/docker/worker.Dockerfile -t stark-worker:ci .
+      - name: Build Web image
+        run: docker build -f infrastructure/docker/web.Dockerfile -t stark-web:ci .
