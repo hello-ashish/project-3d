@@ -14,7 +14,7 @@ import {
   computeAlignmentSnapXZ,
   computeCornerResizeResult,
   computeHandleVisualScale,
-  computeSlabHandleVerticalExtent,
+  computeResizeHandlePlacement,
   snapLinearValue,
   snapRotationDegrees,
 } from "./manipulation-math";
@@ -49,22 +49,30 @@ interface UnscaledLocalBounds {
 type DragKind =
   | {
       kind: "ground_body";
+      targetNode: SceneNode;
+      targetObject: THREE.Object3D;
       startWorldPos: THREE.Vector3;
       startWorldQuat: THREE.Quaternion;
+      startLocalScale: THREE.Vector3;
       dragPlane: THREE.Plane;
       startHit: THREE.Vector3;
     }
   | {
       kind: "axis_move";
+      targetNode: SceneNode;
+      targetObject: THREE.Object3D;
       axis: "x" | "y" | "z";
       axisWorld: THREE.Vector3;
       startWorldPos: THREE.Vector3;
       startWorldQuat: THREE.Quaternion;
+      startLocalScale: THREE.Vector3;
       dragPlane: THREE.Plane;
       startHit: THREE.Vector3;
     }
   | {
       kind: "rotate_ring";
+      targetNode: SceneNode;
+      targetObject: THREE.Object3D;
       axis: "x" | "y" | "z";
       axisWorld: THREE.Vector3;
       pivotWorld: THREE.Vector3;
@@ -74,10 +82,13 @@ type DragKind =
       startClientX: number;
       startWorldPos: THREE.Vector3;
       startWorldQuat: THREE.Quaternion;
+      startLocalScale: THREE.Vector3;
       currentDeg: number;
     }
   | {
       kind: "resize_handle";
+      targetNode: SceneNode;
+      targetObject: THREE.Object3D;
       handleId: string;
       dir: [number, number, number];
       dragPlane: THREE.Plane;
@@ -343,6 +354,7 @@ export function DirectTransformHandles({
   >([]);
 
   const dragRef = useRef<DragKind | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
   const lastDiagEmitRef = useRef<number>(0);
 
   const setOrbitControlsEnabled = useCallback(
@@ -364,12 +376,17 @@ export function DirectTransformHandles({
     return measureUnscaledLocalBounds(selectedObject, selectedNode);
   }, [selectedObject, selectedNode, geometryRevision]);
 
-  const currentLocalScale = useMemo(() => {
+  const currentWorldScale = useMemo(() => {
     if (selectedObject) {
+      selectedObject.updateMatrixWorld(true);
+      const tmpPos = new THREE.Vector3();
+      const tmpQuat = new THREE.Quaternion();
+      const tmpScale = new THREE.Vector3(1, 1, 1);
+      selectedObject.matrixWorld.decompose(tmpPos, tmpQuat, tmpScale);
       return {
-        x: Math.max(0.02, Math.abs(selectedObject.scale.x)),
-        y: Math.max(0.02, Math.abs(selectedObject.scale.y)),
-        z: Math.max(0.02, Math.abs(selectedObject.scale.z)),
+        x: Math.max(0.02, Math.abs(tmpScale.x)),
+        y: Math.max(0.02, Math.abs(tmpScale.y)),
+        z: Math.max(0.02, Math.abs(tmpScale.z)),
       };
     }
     const s = selectedNode?.transform?.scale ?? { x: 1, y: 1, z: 1 };
@@ -382,20 +399,17 @@ export function DirectTransformHandles({
 
   const restWorldDims = useMemo(
     () => ({
-      width: Number((unscaledLocal.size.x * currentLocalScale.x).toFixed(4)),
-      height: Number((unscaledLocal.size.y * currentLocalScale.y).toFixed(4)),
-      depth: Number((unscaledLocal.size.z * currentLocalScale.z).toFixed(4)),
+      width: Number((unscaledLocal.size.x * currentWorldScale.x).toFixed(4)),
+      height: Number((unscaledLocal.size.y * currentWorldScale.y).toFixed(4)),
+      depth: Number((unscaledLocal.size.z * currentWorldScale.z).toFixed(4)),
     }),
-    [unscaledLocal.size, currentLocalScale]
+    [unscaledLocal.size, currentWorldScale]
   );
 
   const effectiveDims = livePreviewDims ?? restWorldDims;
   const halfW = Math.max(0.025, effectiveDims.width * 0.5);
   const halfH = Math.max(0.025, effectiveDims.height * 0.5);
   const halfD = Math.max(0.025, effectiveDims.depth * 0.5);
-
-  // Separate visual corner handle vertical extent so thin floor slabs (e.g. 0.22m) never overlap handles
-  const handleHalfH = computeSlabHandleVerticalExtent(effectiveDims.height, 0.38) * 0.5;
 
   const boxGeometryWire = useMemo(() => {
     const geom = new THREE.BoxGeometry(halfW * 2, halfH * 2, halfD * 2);
@@ -497,10 +511,13 @@ export function DirectTransformHandles({
             }
             dragRef.current = {
               kind: "axis_move",
+              targetNode: selectedNode,
+              targetObject: selectedObject,
               axis: action.axis,
               axisWorld,
               startWorldPos: pose.worldPos.clone(),
               startWorldQuat: pose.worldQuat.clone(),
+              startLocalScale: selectedObject.scale.clone(),
               dragPlane,
               startHit,
             };
@@ -532,6 +549,8 @@ export function DirectTransformHandles({
             }
             dragRef.current = {
               kind: "rotate_ring",
+              targetNode: selectedNode,
+              targetObject: selectedObject,
               axis: action.axis,
               axisWorld,
               pivotWorld,
@@ -541,6 +560,7 @@ export function DirectTransformHandles({
               startClientX: e.clientX,
               startWorldPos: pose.worldPos.clone(),
               startWorldQuat: pose.worldQuat.clone(),
+              startLocalScale: selectedObject.scale.clone(),
               currentDeg: 0,
             };
           } else if (action.type === "resize" && !dimensionLock) {
@@ -553,8 +573,15 @@ export function DirectTransformHandles({
               .clone()
               .applyQuaternion(pose.worldQuat)
               .normalize();
-            const startHandlePos = new THREE.Vector3();
-            actionHit.object.getWorldPosition(startHandlePos);
+            // Anchor drag strictly to the true geometry boundary corner/face point,
+            // never an expanded pointer collider center.
+            const startHandlePos = new THREE.Vector3(
+              action.dir[0] * halfW,
+              action.dir[1] * halfH,
+              action.dir[2] * halfD
+            )
+              .applyQuaternion(pose.worldQuat)
+              .add(pose.worldCenter);
             const dragPlane = buildCameraFacingAxisPlane(
               startHandlePos,
               worldHandleDir,
@@ -570,6 +597,8 @@ export function DirectTransformHandles({
 
             dragRef.current = {
               kind: "resize_handle",
+              targetNode: selectedNode,
+              targetObject: selectedObject,
               handleId: action.handleId,
               dir: action.dir,
               dragPlane,
@@ -587,6 +616,7 @@ export function DirectTransformHandles({
           }
 
           if (dragRef.current) {
+            activePointerIdRef.current = e.pointerId;
             setOrbitControlsEnabled(false);
             try {
               dom.setPointerCapture(e.pointerId);
@@ -652,11 +682,15 @@ export function DirectTransformHandles({
 
                 dragRef.current = {
                   kind: "ground_body",
+                  targetNode: hitNode,
+                  targetObject: targetGrp,
                   startWorldPos,
                   startWorldQuat,
+                  startLocalScale: targetGrp.scale.clone(),
                   dragPlane,
                   startHit: planeHit,
                 };
+                activePointerIdRef.current = e.pointerId;
                 setOrbitControlsEnabled(false);
                 try {
                   dom.setPointerCapture(e.pointerId);
@@ -670,9 +704,39 @@ export function DirectTransformHandles({
       }
     };
 
+    const releaseCapture = () => {
+      if (activePointerIdRef.current !== null) {
+        try {
+          if (dom.hasPointerCapture?.(activePointerIdRef.current)) {
+            dom.releasePointerCapture(activePointerIdRef.current);
+          }
+        } catch {
+          // ignore
+        }
+        activePointerIdRef.current = null;
+      }
+    };
+
+    const cancelActiveDrag = () => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      dragRef.current = null;
+      releaseCapture();
+      writeWorldTransformToObject(
+        drag.targetObject,
+        drag.startWorldPos,
+        drag.startWorldQuat,
+        drag.startLocalScale
+      );
+      setOrbitControlsEnabled(true);
+      setLiveBadge(null);
+      setSnapGuides([]);
+      setLivePreviewDims(null);
+    };
+
     const handlePointerMove = (e: PointerEvent) => {
       const drag = dragRef.current;
-      if (!drag || !selectedObject || !selectedNode) return;
+      if (!drag) return;
 
       const raycaster = getClientRay(e.clientX, e.clientY, dom, camera);
       const hitPt = new THREE.Vector3();
@@ -694,7 +758,7 @@ export function DirectTransformHandles({
             nz,
             ny,
             nodes,
-            selectedNode.id,
+            drag.targetNode.id,
             0.16
           );
           nx = snapRes.x;
@@ -703,7 +767,7 @@ export function DirectTransformHandles({
         }
 
         const nextWorldPos = new THREE.Vector3(nx, ny, nz);
-        writeWorldTransformToObject(selectedObject, nextWorldPos, drag.startWorldQuat);
+        writeWorldTransformToObject(drag.targetObject, nextWorldPos, drag.startWorldQuat);
         const unitShort = formatUnitShort(unitSystem);
         setLiveBadge({
           pos: [nx, ny + halfH + 0.35, nz],
@@ -719,7 +783,7 @@ export function DirectTransformHandles({
         const nextWorldPos = drag.startWorldPos
           .clone()
           .addScaledVector(drag.axisWorld, signedDist);
-        writeWorldTransformToObject(selectedObject, nextWorldPos, drag.startWorldQuat);
+        writeWorldTransformToObject(drag.targetObject, nextWorldPos, drag.startWorldQuat);
 
         const unitShort = formatUnitShort(unitSystem);
         setLiveBadge({
@@ -754,8 +818,11 @@ export function DirectTransformHandles({
           drag.axisWorld,
           THREE.MathUtils.degToRad(finalDeg)
         );
-        const nextWorldQuat = qDelta.multiply(drag.startWorldQuat).normalize();
-        writeWorldTransformToObject(selectedObject, drag.startWorldPos, nextWorldQuat);
+        const nextWorldQuat = qDelta.clone().multiply(drag.startWorldQuat).normalize();
+        const rotatedWorldPos = drag.pivotWorld
+          .clone()
+          .add(drag.startWorldPos.clone().sub(drag.pivotWorld).applyQuaternion(qDelta));
+        writeWorldTransformToObject(drag.targetObject, rotatedWorldPos, nextWorldQuat);
 
         setLiveBadge({
           pos: [
@@ -789,7 +856,9 @@ export function DirectTransformHandles({
           aspectLock: resizeAspectLock || e.shiftKey,
           snapEnabled,
           snapStep: translationSnap,
-          pivotRatioFromMin: drag.pivotRatioFromMin,
+          // drag.baseCenterWorld is always the geometric bounding-box center (0.5 across extents);
+          // nextWorldPos = nextWorldCenter - scaledCenterOffsetWorld preserves arbitrary node pivots.
+          pivotRatioFromMin: { x: 0.5, y: 0.5, z: 0.5 },
         });
 
         drag.nextDims = res.nextDims;
@@ -820,7 +889,7 @@ export function DirectTransformHandles({
         drag.lastWorldPos.copy(nextWorldPos);
 
         writeWorldTransformToObject(
-          selectedObject,
+          drag.targetObject,
           nextWorldPos,
           drag.startWorldQuat,
           previewLocalScale
@@ -842,12 +911,13 @@ export function DirectTransformHandles({
       const drag = dragRef.current;
       if (!drag) return;
       dragRef.current = null;
+      releaseCapture();
       setOrbitControlsEnabled(true);
       setLiveBadge(null);
       setSnapGuides([]);
       setLivePreviewDims(null);
 
-      if (!selectedObject || !selectedNode) return;
+      const { targetObject, targetNode } = drag;
 
       if (drag.kind === "resize_handle") {
         const changedDims =
@@ -855,11 +925,18 @@ export function DirectTransformHandles({
           Math.abs(drag.nextDims.height - drag.baseDims.height) > 0.004 ||
           Math.abs(drag.nextDims.depth - drag.baseDims.depth) > 0.004;
         if (changedDims) {
-          onCommitResize(selectedNode, drag.nextDims, {
-            x: Number(selectedObject.position.x.toFixed(4)),
-            y: Number(selectedObject.position.y.toFixed(4)),
-            z: Number(selectedObject.position.z.toFixed(4)),
+          onCommitResize(targetNode, drag.nextDims, {
+            x: Number(targetObject.position.x.toFixed(4)),
+            y: Number(targetObject.position.y.toFixed(4)),
+            z: Number(targetObject.position.z.toFixed(4)),
           });
+        } else {
+          writeWorldTransformToObject(
+            targetObject,
+            drag.startWorldPos,
+            drag.startWorldQuat,
+            drag.startLocalScale
+          );
         }
         return;
       }
@@ -868,8 +945,8 @@ export function DirectTransformHandles({
         drag.kind === "ground_body" || drag.kind === "axis_move"
           ? (() => {
               const cur = new THREE.Vector3();
-              selectedObject.updateMatrixWorld(true);
-              selectedObject.getWorldPosition(cur);
+              targetObject.updateMatrixWorld(true);
+              targetObject.getWorldPosition(cur);
               return cur.distanceTo(drag.startWorldPos) > 0.003;
             })()
           : false;
@@ -878,11 +955,11 @@ export function DirectTransformHandles({
 
       if (!movedPos && !movedRot) return;
 
-      const p = selectedObject.position;
-      const q = selectedObject.quaternion;
-      const s = selectedObject.scale;
+      const p = targetObject.position;
+      const q = targetObject.quaternion;
+      const s = targetObject.scale;
       onCommitTransform(
-        selectedNode.id,
+        targetNode.id,
         {
           x: Number(p.x.toFixed(4)),
           y: Number(p.y.toFixed(4)),
@@ -900,6 +977,18 @@ export function DirectTransformHandles({
           z: Number(s.z.toFixed(5)),
         }
       );
+    };
+
+    const handlePointerCancel = () => {
+      cancelActiveDrag();
+    };
+
+    const handleKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && dragRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelActiveDrag();
+      }
     };
 
     const handleDoubleClick = (e: MouseEvent) => {
@@ -931,12 +1020,16 @@ export function DirectTransformHandles({
     dom.addEventListener("pointerdown", handlePointerDownCapture, { capture: true });
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerCancel);
+    window.addEventListener("keydown", handleKeyDownCapture, { capture: true });
     dom.addEventListener("dblclick", handleDoubleClick);
 
     return () => {
       dom.removeEventListener("pointerdown", handlePointerDownCapture, { capture: true });
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerCancel);
+      window.removeEventListener("keydown", handleKeyDownCapture, { capture: true });
       dom.removeEventListener("dblclick", handleDoubleClick);
     };
   }, [
@@ -945,7 +1038,9 @@ export function DirectTransformHandles({
     dimensionLock,
     getObjectWorldPose,
     gl.domElement,
+    halfW,
     halfH,
+    halfD,
     nodeGroupMapRef,
     nodes,
     onCommitResize,
@@ -1002,7 +1097,7 @@ export function DirectTransformHandles({
     }
 
     if (onScreenAnchorUpdate) {
-      const topCenter = new THREE.Vector3(0, handleHalfH + 0.16, 0)
+      const topCenter = new THREE.Vector3(0, halfH + 0.16, 0)
         .applyQuaternion(pose.worldQuat)
         .add(pose.worldCenter);
       const projected = topCenter.project(camera);
@@ -1067,9 +1162,9 @@ export function DirectTransformHandles({
     canManipulate && (activeTool === "select" || activeTool === "rotate");
 
   const arrowExtX = halfW + 0.58;
-  const arrowExtY = Math.max(halfH, handleHalfH) + 0.58;
+  const arrowExtY = halfH + 0.58;
   const arrowExtZ = halfD + 0.58;
-  const rotateKnobY = Math.max(halfH, handleHalfH) + (showMoveArrows ? 0.92 : 0.48);
+  const rotateKnobY = halfH + (showMoveArrows ? 0.92 : 0.48);
   const rotRadiusXZ = Math.max(0.65, Math.max(halfW, halfD) + 0.28);
   const visibleResizeHandles =
     activeTool === "scale"
@@ -1077,6 +1172,14 @@ export function DirectTransformHandles({
       : RESIZE_HANDLES.filter((h) => h.kind === "corner");
 
   const unitShort = formatUnitShort(unitSystem);
+  const isCalibratedMetric =
+    scaleStatus !== "arbitrary" ||
+    Boolean(
+      selectedNode.assetDefinitionId ||
+        selectedNode.geometryType === "parametric" ||
+        selectedNode.metadata?.librarySlug ||
+        selectedNode.metadata?.parametricComponent
+    );
 
   return (
     <group ref={gizmoRootRef} userData={{ isEditorHelper: true }}>
@@ -1095,65 +1198,76 @@ export function DirectTransformHandles({
         {/* Ground footprint highlight */}
         <Line
           points={[
-            [-halfW, -halfH + 0.008, -halfD],
-            [halfW, -halfH + 0.008, -halfD],
-            [halfW, -halfH + 0.008, halfD],
-            [-halfW, -halfH + 0.008, halfD],
-            [-halfW, -halfH + 0.008, -halfD],
+            [-halfW, -halfH + 0.004, -halfD],
+            [halfW, -halfH + 0.004, -halfD],
+            [halfW, -halfH + 0.004, halfD],
+            [-halfW, -halfH + 0.004, halfD],
+            [-halfW, -halfH + 0.004, -halfD],
           ]}
           color="#38bdf8"
           lineWidth={1.5}
           userData={{ isEditorHelper: true }}
         />
 
-        {/* Corner & Edge Resize Handles (vertical clearance protected for thin floor slabs) */}
+        {/* Corner & Edge Resize Handles: visible cubes locked strictly to true geometry corners/faces with separate invisible hit colliders */}
         {showResizeKnobs &&
           visibleResizeHandles.map((h) => {
             const key = `resize_${h.id}`;
             const isHot = hoveredHandle === key;
-            const sizeHandle = h.kind === "corner" ? 0.115 : 0.09;
+            const sizeHandle = h.kind === "corner" ? 0.11 : 0.088;
+            const placement = computeResizeHandlePlacement(effectiveDims, h.dir);
             return (
-              <mesh
+              <group
                 key={h.id}
                 ref={(el) => {
                   knobRefs.current[key] = el;
                 }}
-                position={[
-                  h.dir[0] * halfW,
-                  h.dir[1] * handleHalfH,
-                  h.dir[2] * halfD,
-                ]}
-                userData={{
-                  isEditorHelper: true,
-                  handleAction: {
-                    type: "resize",
-                    handleId: h.id,
-                    dir: h.dir,
-                  },
-                }}
-                onPointerOver={() => setHoveredHandle(key)}
-                onPointerOut={() => setHoveredHandle(null)}
+                position={placement.visualPosition}
+                userData={{ isEditorHelper: true }}
               >
-                <boxGeometry args={[sizeHandle, sizeHandle, sizeHandle]} />
-                <meshBasicMaterial
-                  color={
-                    isHot
-                      ? "#fbbf24"
-                      : h.kind === "corner"
-                        ? "#f8fafc"
-                        : "#38bdf8"
-                  }
-                />
-              </mesh>
+                <mesh userData={{ isEditorHelper: true }}>
+                  <boxGeometry args={[sizeHandle, sizeHandle, sizeHandle]} />
+                  <meshBasicMaterial
+                    color={
+                      isHot
+                        ? "#fbbf24"
+                        : h.kind === "corner"
+                          ? "#f8fafc"
+                          : "#38bdf8"
+                    }
+                  />
+                </mesh>
+                <mesh
+                  position={placement.colliderLocalOffset}
+                  userData={{
+                    isEditorHelper: true,
+                    handleAction: {
+                      type: "resize",
+                      handleId: h.id,
+                      dir: h.dir,
+                    },
+                  }}
+                  onPointerOver={() => setHoveredHandle(key)}
+                  onPointerOut={() => setHoveredHandle(null)}
+                >
+                  <boxGeometry args={placement.colliderSize} />
+                  <meshBasicMaterial
+                    transparent
+                    opacity={0}
+                    depthWrite={false}
+                    colorWrite={false}
+                  />
+                </mesh>
+              </group>
             );
           })}
 
         {showDimensionsOverlay && !liveBadge && (
-          <Html position={[0, -handleHalfH - 0.16, halfD + 0.12]} center>
+          <Html position={[0, -halfH - 0.18, halfD + 0.12]} center>
             <div className="pointer-events-none whitespace-nowrap rounded-full border border-stark-borderStrong bg-slate-950/90 px-2.5 py-0.5 font-mono text-[10px] text-slate-200 shadow-lg backdrop-blur-sm">
               {effectiveDims.width.toFixed(2)} × {effectiveDims.height.toFixed(2)} ×{" "}
               {effectiveDims.depth.toFixed(2)}{" "}
-              {scaleStatus === "arbitrary" ? "u" : unitShort}
+              {isCalibratedMetric ? unitShort : "u"}
             </div>
           </Html>
         )}
@@ -1181,7 +1295,7 @@ export function DirectTransformHandles({
                 axis === "x"
                   ? Math.min(halfW * 0.4, 0.25)
                   : axis === "y"
-                    ? Math.min(handleHalfH * 0.4, 0.25)
+                    ? Math.min(halfH * 0.4, 0.25)
                     : Math.min(halfD * 0.4, 0.25);
               return (
                 <group key={axis} userData={{ isEditorHelper: true }}>
@@ -1235,7 +1349,7 @@ export function DirectTransformHandles({
           <group userData={{ isEditorHelper: true }}>
             <Line
               points={[
-                [0, handleHalfH, 0],
+                [0, halfH, 0],
                 [0, rotateKnobY, 0],
               ]}
               color="#f59e0b"

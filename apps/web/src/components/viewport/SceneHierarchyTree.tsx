@@ -3,8 +3,6 @@
 import { useState, type FormEvent } from "react";
 import type { SceneNode } from "@stark/scene-schema";
 import {
-  ArrowDown,
-  ArrowUp,
   Box,
   Camera,
   Check,
@@ -17,10 +15,9 @@ import {
   FolderPlus,
   Lock,
   MapPin,
+  MoreHorizontal,
   Network,
-  Pencil,
   Sparkles,
-  Trash2,
   Unlock,
   X,
 } from "lucide-react";
@@ -102,7 +99,6 @@ function TreeBranch({
   } = useWorkspaceStore();
 
   const updateMutation = useUpdateSceneNodeMutation(projectId);
-  const deleteMutation = useDeleteSceneNodeMutation(projectId);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
   const children = nodesByParent.get(parentId) ?? [];
@@ -123,34 +119,6 @@ function TreeBranch({
       setSaveStatus(
         "save_failed",
         err instanceof Error ? err.message : "Rename failed"
-      );
-    }
-  };
-
-  const handleMoveOrder = async (index: number, delta: -1 | 1) => {
-    const targetIdx = index + delta;
-    if (targetIdx < 0 || targetIdx >= children.length) return;
-    const current = children[index];
-    const neighbor = children[targetIdx];
-    const curOrder = current.sortOrder ?? index;
-    const neiOrder = neighbor.sortOrder ?? targetIdx;
-    const newCurOrder = curOrder === neiOrder ? targetIdx : neiOrder;
-    const newNeiOrder = curOrder === neiOrder ? index : curOrder;
-    setSaveStatus("saving");
-    try {
-      await updateMutation.mutateAsync({
-        nodeId: current.id,
-        input: { sortOrder: newCurOrder },
-      });
-      await updateMutation.mutateAsync({
-        nodeId: neighbor.id,
-        input: { sortOrder: newNeiOrder },
-      });
-      setSaveStatus("saved");
-    } catch (err) {
-      setSaveStatus(
-        "save_failed",
-        err instanceof Error ? err.message : "Reorder failed"
       );
     }
   };
@@ -186,7 +154,7 @@ function TreeBranch({
 
   return (
     <div className="space-y-0.5">
-      {children.map((node, index) => {
+      {children.map((node) => {
         const nodeChildren = nodesByParent.get(node.id) ?? [];
         const hasChildren = nodeChildren.length > 0;
         const isExpanded = expandedNodeIds[node.id] !== false;
@@ -342,58 +310,18 @@ function TreeBranch({
                     <Crosshair className="h-3 w-3" />
                   </button>
 
-                  {!node.locked && (
-                    <>
-                      <button
-                        type="button"
-                        title="Move up"
-                        disabled={index === 0}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleMoveOrder(index, -1);
-                        }}
-                        className="hidden p-0.5 text-stark-dim hover:text-stark-text disabled:opacity-25 group-hover:inline-flex"
-                      >
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Move down"
-                        disabled={index === children.length - 1}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleMoveOrder(index, 1);
-                        }}
-                        className="hidden p-0.5 text-stark-dim hover:text-stark-text disabled:opacity-25 group-hover:inline-flex"
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Rename node"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditingNodeId(node.id);
-                          setDraftName(node.name);
-                        }}
-                        className="hidden p-0.5 text-stark-dim hover:text-stark-text group-hover:inline-flex"
-                      >
-                        <Pencil className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Delete node (Del)"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void deleteMutation.mutateAsync(node.id);
-                          if (isSelected) setSelectedNodeId(null);
-                        }}
-                        className="hidden p-0.5 text-stark-dim hover:text-stark-fault group-hover:inline-flex"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </>
-                  )}
+                  <button
+                    type="button"
+                    title="Node actions (Rename, Reorder, Delete)"
+                    aria-label={`Actions for ${node.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenContextMenu({ node, x: e.clientX, y: e.clientY });
+                    }}
+                    className="hidden p-0.5 text-stark-dim hover:text-stark-text group-hover:inline-flex"
+                  >
+                    <MoreHorizontal className="h-3 w-3" />
+                  </button>
 
                   <button
                     type="button"
@@ -811,6 +739,56 @@ export function SceneHierarchyTree({
           >
             Rename
           </button>
+          {!ctxMenu.node.locked && (() => {
+            const siblings = nodesByParent.get(ctxMenu.node.parentId ?? null) ?? [];
+            const idx = siblings.findIndex((s) => s.id === ctxMenu.node.id);
+            const swapSibling = async (delta: -1 | 1) => {
+              const targetIdx = idx + delta;
+              if (idx < 0 || targetIdx < 0 || targetIdx >= siblings.length) return;
+              const current = siblings[idx];
+              const neighbor = siblings[targetIdx];
+              const curOrder = current.sortOrder ?? idx;
+              const neiOrder = neighbor.sortOrder ?? targetIdx;
+              const newCur = curOrder === neiOrder ? targetIdx : neiOrder;
+              const newNei = curOrder === neiOrder ? idx : curOrder;
+              await updateMutation.mutateAsync({
+                nodeId: current.id,
+                input: { sortOrder: newCur },
+              });
+              await updateMutation.mutateAsync({
+                nodeId: neighbor.id,
+                input: { sortOrder: newNei },
+              });
+            };
+            return (
+              <>
+                {idx > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      void swapSibling(-1);
+                    }}
+                    className="block w-full px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted"
+                  >
+                    Move Up
+                  </button>
+                )}
+                {idx >= 0 && idx < siblings.length - 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      void swapSibling(1);
+                    }}
+                    className="block w-full px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted"
+                  >
+                    Move Down
+                  </button>
+                )}
+              </>
+            );
+          })()}
           {selectedNodeIds.length >= 2 && (
             <button
               type="button"

@@ -150,3 +150,24 @@ def test_transform_parametric_duplicate_floor_and_undo_keep_bounds_synced() -> N
     assert r1.status_code == 200
     redone = next(n for n in r1.json()["nodes"] if n["id"] == node_id)
     assert (redone["bounds"]["max"]["z"] - redone["bounds"]["min"]["z"]) == pytest.approx(6.0, abs=0.05)
+
+    # Measurements endpoint must work cleanly on GLB representations (never fail as invalid PLY)
+    rep_id = redone["representationId"]
+    meas_res = client.get(f"/api/v1/projects/{project_id}/representations/{rep_id}/measurements")
+    assert meas_res.status_code == 200, meas_res.text
+    meas_data = meas_res.json()
+    assert meas_data["triangleCount"] > 0
+    assert meas_data["surfaceArea"] > 0
+    assert meas_data["scaleStatus"] == "calibrated"
+
+    # geometry/edit duplicate must preserve assetDefinitionId and parametricConfig
+    geo_dup = client.post(
+        f"/api/v1/projects/{project_id}/scene/geometry/edit",
+        json={"operation": "duplicate", "nodeId": node_id, "newName": "Geo Dup Slab"},
+        headers=headers,
+    )
+    assert geo_dup.status_code == 200, geo_dup.text
+    gdup_node = next(n for n in geo_dup.json()["nodes"] if n["name"] == "Geo Dup Slab")
+    assert gdup_node["assetDefinitionId"] == floor_asset["id"]
+    assert gdup_node["geometryType"] == "parametric"
+    assert gdup_node["parametricConfig"] is not None

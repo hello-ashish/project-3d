@@ -654,3 +654,49 @@ export function computeDropToFloorTranslationY(params: {
   }
   return Number((surfaceY + Math.max(0.02, fallbackHeight * 0.5)).toFixed(3));
 }
+
+export interface ResizeHandlePlacement {
+  visualPosition: [number, number, number];
+  colliderSize: [number, number, number];
+  colliderLocalOffset: [number, number, number];
+}
+
+/**
+ * Separates visible resize handle placement (strictly locked to the true
+ * geometry bounding box corners/faces) from its invisible raycast collider so
+ * thin slabs (e.g. 0.22m high) keep flush corner cubes while remaining easy
+ * to pick without top/bottom hit overlap.
+ */
+export function computeResizeHandlePlacement(
+  dims: { width: number; height: number; depth: number },
+  dir: readonly [number, number, number],
+  hitExtent = 0.24
+): ResizeHandlePlacement {
+  const halfW = Math.max(0.025, dims.width * 0.5);
+  const halfH = Math.max(0.025, dims.height * 0.5);
+  const halfD = Math.max(0.025, dims.depth * 0.5);
+
+  const visualPosition: [number, number, number] = [
+    dir[0] * halfW,
+    dir[1] * halfH,
+    dir[2] * halfD,
+  ];
+
+  // For thin objects along Y, cap collider vertical thickness and offset the
+  // invisible collider outward slightly so top & bottom corners stay distinct.
+  const verticalSpan = Math.max(0.06, dims.height);
+  const colliderH =
+    dir[1] !== 0
+      ? Math.min(hitExtent, Math.max(0.075, verticalSpan * 0.8))
+      : hitExtent;
+  const minClearanceOffset =
+    dir[1] !== 0 && verticalSpan < hitExtent
+      ? dir[1] * Math.max(0, colliderH * 0.5 - halfH * 0.85)
+      : 0;
+
+  return {
+    visualPosition,
+    colliderSize: [hitExtent, colliderH, hitExtent],
+    colliderLocalOffset: [0, Number(minClearanceOffset.toFixed(4)), 0],
+  };
+}

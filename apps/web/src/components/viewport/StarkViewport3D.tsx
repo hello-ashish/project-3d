@@ -1672,9 +1672,18 @@ export function StarkViewport3D({
             <>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   setContextMenu(null);
-                  void duplicateNodeMutation.mutateAsync({ nodeId: selectedNode.id });
+                  setSaveStatus("saving");
+                  try {
+                    await duplicateNodeMutation.mutateAsync({ nodeId: selectedNode.id });
+                    setSaveStatus("saved");
+                  } catch (err) {
+                    setSaveStatus(
+                      "save_failed",
+                      err instanceof Error ? err.message : "Duplicate failed"
+                    );
+                  }
                 }}
                 className="flex w-full justify-between px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted hover:text-stark-accent"
               >
@@ -1697,10 +1706,21 @@ export function StarkViewport3D({
               {clipboardNodeIds.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     setContextMenu(null);
-                    for (const cid of clipboardNodeIds) {
-                      void duplicateNodeMutation.mutateAsync({ nodeId: cid });
+                    setSaveStatus("saving");
+                    try {
+                      await Promise.all(
+                        clipboardNodeIds.map((cid) =>
+                          duplicateNodeMutation.mutateAsync({ nodeId: cid })
+                        )
+                      );
+                      setSaveStatus("saved");
+                    } catch (err) {
+                      setSaveStatus(
+                        "save_failed",
+                        err instanceof Error ? err.message : "Paste failed"
+                      );
                     }
                   }}
                   className="flex w-full justify-between px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted hover:text-stark-accent"
@@ -1712,12 +1732,21 @@ export function StarkViewport3D({
               {selectedNodesList.length >= 2 && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     setContextMenu(null);
-                    void groupNodesMutation.mutateAsync({
-                      nodeIds: selectedNodesList.map((n) => n.id),
-                      name: `Group (${selectedNodesList.length})`,
-                    });
+                    setSaveStatus("saving");
+                    try {
+                      await groupNodesMutation.mutateAsync({
+                        nodeIds: selectedNodesList.map((n) => n.id),
+                        name: `Group (${selectedNodesList.length})`,
+                      });
+                      setSaveStatus("saved");
+                    } catch (err) {
+                      setSaveStatus(
+                        "save_failed",
+                        err instanceof Error ? err.message : "Group failed"
+                      );
+                    }
                   }}
                   className="flex w-full justify-between px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted hover:text-stark-accent"
                 >
@@ -1727,9 +1756,18 @@ export function StarkViewport3D({
               {selectedNode.nodeType === "group" && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     setContextMenu(null);
-                    void ungroupNodeMutation.mutateAsync(selectedNode.id);
+                    setSaveStatus("saving");
+                    try {
+                      await ungroupNodeMutation.mutateAsync(selectedNode.id);
+                      setSaveStatus("saved");
+                    } catch (err) {
+                      setSaveStatus(
+                        "save_failed",
+                        err instanceof Error ? err.message : "Ungroup failed"
+                      );
+                    }
                   }}
                   className="flex w-full justify-between px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted hover:text-stark-accent"
                 >
@@ -1738,12 +1776,21 @@ export function StarkViewport3D({
               )}
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   setContextMenu(null);
-                  void updateNodeMutation.mutateAsync({
-                    nodeId: selectedNode.id,
-                    input: { visible: !selectedNode.visible },
-                  });
+                  setSaveStatus("saving");
+                  try {
+                    await updateNodeMutation.mutateAsync({
+                      nodeId: selectedNode.id,
+                      input: { visible: !selectedNode.visible },
+                    });
+                    setSaveStatus("saved");
+                  } catch (err) {
+                    setSaveStatus(
+                      "save_failed",
+                      err instanceof Error ? err.message : "Visibility update failed"
+                    );
+                  }
                 }}
                 className="flex w-full justify-between px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted"
               >
@@ -1751,12 +1798,21 @@ export function StarkViewport3D({
               </button>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   setContextMenu(null);
-                  void updateNodeMutation.mutateAsync({
-                    nodeId: selectedNode.id,
-                    input: { locked: !selectedNode.locked },
-                  });
+                  setSaveStatus("saving");
+                  try {
+                    await updateNodeMutation.mutateAsync({
+                      nodeId: selectedNode.id,
+                      input: { locked: !selectedNode.locked },
+                    });
+                    setSaveStatus("saved");
+                  } catch (err) {
+                    setSaveStatus(
+                      "save_failed",
+                      err instanceof Error ? err.message : "Lock toggle failed"
+                    );
+                  }
                 }}
                 className="flex w-full justify-between px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted"
               >
@@ -1776,10 +1832,19 @@ export function StarkViewport3D({
               {!selectedNode.locked && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     setContextMenu(null);
-                    void deleteNodeMutation.mutateAsync(selectedNode.id);
-                    setSelectedNodeId(null);
+                    setSaveStatus("saving");
+                    try {
+                      await deleteNodeMutation.mutateAsync(selectedNode.id);
+                      setSelectedNodeId(null);
+                      setSaveStatus("saved");
+                    } catch (err) {
+                      setSaveStatus(
+                        "save_failed",
+                        err instanceof Error ? err.message : "Delete failed"
+                      );
+                    }
                   }}
                   className="flex w-full justify-between border-t border-stark-border px-3 py-1 text-left text-stark-fault hover:bg-stark-fault/15"
                 >
@@ -1855,7 +1920,9 @@ export function StarkViewport3D({
       {showInteractionDiagnostics && (
         <div
           data-testid="interaction-diagnostics-hud"
-          className="pointer-events-none absolute bottom-3 left-3 z-20 max-w-xs rounded-starkMd border border-cyan-500/40 bg-slate-950/90 px-3 py-2 font-mono text-[10px] text-cyan-100 shadow-xl backdrop-blur-md"
+          className={`pointer-events-none absolute left-3 z-20 max-w-xs rounded-starkMd border border-cyan-500/40 bg-slate-950/90 px-3 py-2 font-mono text-[10px] text-cyan-100 shadow-xl backdrop-blur-md ${
+            interactionMode === "advanced" ? "top-12" : "top-3"
+          }`}
         >
           <div className="mb-1 flex items-center justify-between border-b border-cyan-500/20 pb-1 text-[9px] font-semibold uppercase tracking-wider text-cyan-300">
             <span>Interaction Diagnostics</span>
@@ -1892,29 +1959,39 @@ export function StarkViewport3D({
       )}
 
       {/* Top-left Viewport HUD (Advanced Mode) */}
-      {interactionMode === "advanced" && (
-        <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2 font-mono text-[10px]">
-          <Badge tone="neutral">
-            {cameraMode === "perspective" ? "PERSPECTIVE" : "ORTHOGRAPHIC"} · +Y UP
-          </Badge>
-          <Badge tone={scaleStatus === "arbitrary" ? "warn" : "neutral"}>
-            1 UNIT = 1 {formatUnitShort(unitSystem).toUpperCase()} ·{" "}
-            {scaleStatus.toUpperCase()}
-          </Badge>
-          <Badge tone="accent">{sceneName}</Badge>
-          {totalRenderedPoints > 0 && (
-            <Badge tone="ok">
-              {totalRenderedPoints.toLocaleString()} PTS
-              {anyDownsampled ? " (BUDGETED)" : ""}
-            </Badge>
-          )}
-          {activeTool === "select" && (
+      {interactionMode === "advanced" && (() => {
+        const hudCalibrated =
+          scaleStatus !== "arbitrary" ||
+          Boolean(
+            selectedNode?.assetDefinitionId ||
+              selectedNode?.geometryType === "parametric" ||
+              selectedNode?.metadata?.librarySlug ||
+              selectedNode?.metadata?.parametricComponent
+          );
+        return (
+          <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2 font-mono text-[10px]">
             <Badge tone="neutral">
-              Click: Point · Alt+Click: Sphere ({selectRegionRadius}u) · Shift: Add
+              {cameraMode === "perspective" ? "PERSPECTIVE" : "ORTHOGRAPHIC"} · +Y UP
             </Badge>
-          )}
-        </div>
-      )}
+            <Badge tone={hudCalibrated ? "neutral" : "warn"}>
+              1 UNIT = 1 {formatUnitShort(unitSystem).toUpperCase()} ·{" "}
+              {hudCalibrated ? "CALIBRATED" : scaleStatus.toUpperCase()}
+            </Badge>
+            <Badge tone="accent">{sceneName}</Badge>
+            {totalRenderedPoints > 0 && (
+              <Badge tone="ok">
+                {totalRenderedPoints.toLocaleString()} PTS
+                {anyDownsampled ? " (BUDGETED)" : ""}
+              </Badge>
+            )}
+            {activeTool === "select" && (
+              <Badge tone="neutral">
+                Click: Point · Alt+Click: Sphere ({selectRegionRadius}u) · Shift: Add
+              </Badge>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Top-right Four Viewing Modes & Appearance Switcher (Advanced Mode) */}
       {interactionMode === "advanced" && (

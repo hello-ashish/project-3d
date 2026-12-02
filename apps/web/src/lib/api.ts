@@ -1051,6 +1051,38 @@ export function getSceneExportGlbUrl(projectId: string): string {
   return `${getApiBaseUrl()}/api/v1/projects/${projectId}/scene/export/glb`;
 }
 
+export async function downloadAuthenticatedFile(
+  url: string,
+  fallbackFilename: string
+): Promise<void> {
+  const res = await fetch(url, { credentials: "include" });
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`;
+    try {
+      const payload = await res.json();
+      msg = payload?.error?.message || msg;
+    } catch {
+      // ignore non-json error bodies
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const match = /filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i.exec(cd);
+  const filename = match?.[1]?.trim() || fallbackFilename;
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+  }
+}
+
 // ---------- Phase 1: STARK 3D Elements Library ----------
 
 export interface LibrarySubcategory {

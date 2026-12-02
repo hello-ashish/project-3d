@@ -18,6 +18,9 @@ import {
 } from "lucide-react";
 
 import {
+  isEditableTarget,
+} from "@/components/workspace/workspace-shortcuts";
+import {
   useInstantiateLibraryAssetMutation,
   useLibraryAssetsQuery,
   useProjectsQuery,
@@ -39,10 +42,12 @@ export function CommandPalette({
   activeProjectId,
   onOpenExportGlb,
   onStartReconstruction,
+  disableGlobalShortcut = false,
 }: {
   activeProjectId?: string | null;
   onOpenExportGlb?: () => void;
   onStartReconstruction?: () => void;
+  disableGlobalShortcut?: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -50,7 +55,9 @@ export function CommandPalette({
   const setOpen = useWorkspaceStore((s) => s.setCommandPaletteOpen);
   const setDashboardSection = useWorkspaceStore((s) => s.setDashboardSection);
   const setCreateModalOpen = useWorkspaceStore((s) => s.setCreateModalOpen);
+  const rightPanelOpen = useWorkspaceStore((s) => s.rightPanelOpen);
   const toggleRightPanel = useWorkspaceStore((s) => s.toggleRightPanel);
+  const setLeftPanelOpen = useWorkspaceStore((s) => s.setLeftPanelOpen);
   const setRightTab = useWorkspaceStore((s) => s.setRightTab);
   const setLeftTab = useWorkspaceStore((s) => s.setLeftTab);
   const toggleFullscreenMode = useWorkspaceStore((s) => s.toggleFullscreenMode);
@@ -74,17 +81,37 @@ export function CommandPalette({
   const instantiateMutation = useInstantiateLibraryAssetMutation(activeProjectId ?? "");
 
   useEffect(() => {
+    if (disableGlobalShortcut && !open) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && open) {
+        e.preventDefault();
+        setOpen(false);
+        return;
+      }
+      if (disableGlobalShortcut) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (
+          isEditableTarget(e.target) ||
+          isEditableTarget(document.activeElement)
+        ) {
+          return;
+        }
+        const otherDialogOpen = Array.from(
+          document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+        ).some(
+          (el) =>
+            el instanceof HTMLElement &&
+            el.getClientRects().length > 0 &&
+            el.getAttribute("aria-label") !== "Command Palette"
+        );
+        if (otherDialogOpen && !open) return;
         e.preventDefault();
         setOpen(!open);
-      } else if (e.key === "Escape" && open) {
-        setOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, setOpen]);
+  }, [open, setOpen, disableGlobalShortcut]);
 
   const commands = useMemo<CommandItem[]>(() => {
     const items: CommandItem[] = [
@@ -119,6 +146,7 @@ export function CommandPalette({
         run: () => {
           if (activeProjectId) {
             setLeftTab("templates");
+            setLeftPanelOpen(true);
           } else {
             setDashboardSection("templates");
             router.push("/projects");
@@ -133,8 +161,12 @@ export function CommandPalette({
         icon: <UserCheck className="h-4 w-4 text-stark-muted" />,
         run: () => {
           setDashboardSection("my_assets");
-          if (!activeProjectId) router.push("/projects");
-          else setLeftTab("elements");
+          if (!activeProjectId) {
+            router.push("/projects");
+          } else {
+            setLeftTab("my_assets");
+            setLeftPanelOpen(true);
+          }
         },
       },
       {
@@ -144,8 +176,10 @@ export function CommandPalette({
         subtitle: "Browse primitives, architecture & furniture",
         icon: <Library className="h-4 w-4 text-stark-muted" />,
         run: () => {
-          if (activeProjectId) setLeftTab("elements");
-          else {
+          if (activeProjectId) {
+            setLeftTab("elements");
+            setLeftPanelOpen(true);
+          } else {
             setDashboardSection("library");
             router.push("/projects");
           }
@@ -180,7 +214,10 @@ export function CommandPalette({
           label: "Open AI Design Assistant",
           subtitle: "Generate or modify 3D layouts naturally",
           icon: <Sparkles className="h-4 w-4 text-stark-accent" />,
-          run: () => setRightTab("ai"),
+          run: () => {
+            setRightTab("ai");
+            if (!rightPanelOpen) toggleRightPanel();
+          },
         },
         {
           id: "ws-import-3d",
@@ -276,10 +313,12 @@ export function CommandPalette({
     onStartReconstruction,
     projectsQuery.data?.items,
     query,
+    rightPanelOpen,
     router,
     setCreateModalOpen,
     setDashboardSection,
     setImportModelModalOpen,
+    setLeftPanelOpen,
     setLeftTab,
     setRightTab,
     setSelectedNodeId,

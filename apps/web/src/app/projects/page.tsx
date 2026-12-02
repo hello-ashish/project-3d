@@ -40,10 +40,12 @@ import {
   useToast,
 } from "@/components/ui";
 import {
+  getLibraryAssetModelUrl,
   getLibraryAssetThumbnailUrl,
   getTemplateThumbnailUrl,
   resolveApiUrl,
 } from "@/lib/api";
+import { ModelThumbnail3D } from "@/components/library/ModelThumbnail3D";
 import {
   useCreateProjectFromTemplateMutation,
   useDeletePersonalAssetMutation,
@@ -326,13 +328,17 @@ export default function ProjectsDashboardPage() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 {(myAssetsQuery.data?.items ?? []).map((item) => (
                   <Card key={item.id} className="flex flex-col overflow-hidden">
-                    <div className="h-32 border-b border-stark-border bg-stark-surface p-2">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={resolveApiUrl(item.thumbnailUrl) ?? undefined}
-                        alt={item.name}
-                        loading="lazy"
-                        className="h-full w-full object-contain"
+                    <div className="relative aspect-[4/3] w-full shrink-0 border-b border-stark-border bg-stark-surface">
+                      <ModelThumbnail3D
+                        assetId={item.id}
+                        name={item.name}
+                        version={item.version}
+                        categoryLabel={item.sourceFormat || item.categoryId}
+                        modelUrl={
+                          resolveApiUrl(item.modelUrl) ??
+                          getLibraryAssetModelUrl(item.id, null, "low")
+                        }
+                        fallbackThumbnailUrl={resolveApiUrl(item.thumbnailUrl)}
                       />
                     </div>
                     <div className="flex flex-1 flex-col gap-1.5 p-3">
@@ -395,14 +401,15 @@ export default function ProjectsDashboardPage() {
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
                 {(libraryQuery.data?.items ?? []).map((item) => (
-                  <Card key={item.id} interactive className="flex flex-col overflow-hidden">
-                    <div className="h-24 border-b border-stark-border bg-stark-surface p-2">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={getLibraryAssetThumbnailUrl(item.id)}
-                        alt={item.name}
-                        loading="lazy"
-                        className="h-full w-full object-contain"
+                  <Card key={item.id} interactive className="group flex flex-col overflow-hidden">
+                    <div className="relative aspect-[4/3] w-full shrink-0 border-b border-stark-border bg-stark-surface">
+                      <ModelThumbnail3D
+                        assetId={item.id}
+                        name={item.name}
+                        version={item.version}
+                        categoryLabel={item.categoryId}
+                        modelUrl={getLibraryAssetModelUrl(item.id, null, "low")}
+                        fallbackThumbnailUrl={getLibraryAssetThumbnailUrl(item.id)}
                       />
                     </div>
                     <div className="space-y-1 p-2.5">

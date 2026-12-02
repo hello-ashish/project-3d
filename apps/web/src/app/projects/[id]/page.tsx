@@ -71,6 +71,8 @@ import { SceneHierarchyTree } from "@/components/viewport/SceneHierarchyTree";
 import {
   ApiClientError,
   compareProjectVersion,
+  downloadAuthenticatedFile,
+  fetchLibraryAssets,
   getSceneExportGlbUrl,
   type ExportModelFormat,
   type VersionComparePayload,
@@ -146,9 +148,19 @@ export default function ProjectWorkspacePage() {
   const [attributionOpen, setAttributionOpen] = useState(false);
   const [renameModalOpen, setRenameModalOpen] = useState(false);
   const [versionDiff, setVersionDiff] = useState<VersionComparePayload | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState(false);
   const workspaceRootRef = useRef<HTMLDivElement | null>(null);
   const starkprojInputRef = useRef<HTMLInputElement | null>(null);
   const autoCheckpointSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const syncViewport = () => setIsMobileViewport(mq.matches);
+    syncViewport();
+    mq.addEventListener("change", syncViewport);
+    return () => mq.removeEventListener("change", syncViewport);
+  }, []);
 
   const quickCatalogQuery = useLibraryAssetsQuery({ page: 1, pageSize: 100 });
 
@@ -211,6 +223,8 @@ export default function ProjectWorkspacePage() {
     setShortcutsHelpOpen,
     snapEnabled,
     setSnapEnabled,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
     saveStatus,
     setSaveStatus,
   } = useWorkspaceStore();
@@ -328,7 +342,16 @@ export default function ProjectWorkspacePage() {
   }, [projectId, operations, createVersionMutation]);
 
   const handleQuickConstruct = async (slug: string, label: string) => {
-    const match = (quickCatalogQuery.data?.items ?? []).find((it) => it.slug === slug);
+    let match = (quickCatalogQuery.data?.items ?? []).find((it) => it.slug === slug);
+    if (!match) {
+      try {
+        const searchRes = await fetchLibraryAssets({ q: slug, page: 1, pageSize: 20 });
+        match =
+          searchRes.items.find((it) => it.slug === slug) ?? searchRes.items[0];
+      } catch {
+        match = undefined;
+      }
+    }
     if (!match) {
       setLeftTab("elements");
       toast.info("Choose from Elements", `Open the Elements Library to insert ${label}.`);
@@ -353,25 +376,16 @@ export default function ProjectWorkspacePage() {
     }
   };
 
-  useEffect(() => {
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (saveStatus === "unsaved" || isSaving) {
-        e.preventDefault();
-        e.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [saveStatus, isSaving]);
+  const hasWorkspaceData = Boolean(detailQuery.data);
 
   useEffect(() => {
     const rootEl = workspaceRootRef.current;
-    if (!rootEl) return;
+    if (!rootEl || !hasWorkspaceData) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      const hasOpenDialog = Boolean(
-        document.querySelector('[role="dialog"][aria-modal="true"]')
-      );
+      const hasOpenDialog = Array.from(
+        document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="menu"]')
+      ).some((el) => el instanceof HTMLElement && el.getClientRects().length > 0);
       if (
         !shouldHandleWorkspaceShortcut(
           e,
@@ -402,16 +416,38 @@ export default function ProjectWorkspacePage() {
       if (!action) return;
 
       switch (action.type) {
+        case "toggle_command_palette":
+          e.preventDefault();
+          setCommandPaletteOpen(!commandPaletteOpen);
+          break;
         case "undo":
           e.preventDefault();
           if (sceneData?.canUndo && !undoMutation.isPending) {
-            void undoMutation.mutateAsync();
+            setSaveStatus("saving");
+            void undoMutation
+              .mutateAsync()
+              .then(() => setSaveStatus("saved"))
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to undo"
+                )
+              );
           }
           break;
         case "redo":
           e.preventDefault();
           if (sceneData?.canRedo && !redoMutation.isPending) {
-            void redoMutation.mutateAsync();
+            setSaveStatus("saving");
+            void redoMutation
+              .mutateAsync()
+              .then(() => setSaveStatus("saved"))
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to redo"
+                )
+              );
           }
           break;
         case "duplicate_selected": {
@@ -422,8 +458,18 @@ export default function ProjectWorkspacePage() {
               : selectedNode
                 ? [selectedNode.id]
                 : [];
-          for (const nid of targets) {
-            void duplicateNodeMutation.mutateAsync({ nodeId: nid });
+          if (targets.length > 0) {
+            setSaveStatus("saving");
+            void Promise.all(
+              targets.map((nid) => duplicateNodeMutation.mutateAsync({ nodeId: nid }))
+            )
+              .then(() => setSaveStatus("saved"))
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to duplicate selection"
+                )
+              );
           }
           break;
         }
@@ -442,9 +488,17 @@ export default function ProjectWorkspacePage() {
         case "paste_clipboard":
           if (clipboardNodeIds.length > 0) {
             e.preventDefault();
-            for (const cid of clipboardNodeIds) {
-              void duplicateNodeMutation.mutateAsync({ nodeId: cid });
-            }
+            setSaveStatus("saving");
+            void Promise.all(
+              clipboardNodeIds.map((cid) => duplicateNodeMutation.mutateAsync({ nodeId: cid }))
+            )
+              .then(() => setSaveStatus("saved"))
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to paste selection"
+                )
+              );
           }
           break;
         case "toggle_help":
@@ -452,6 +506,7 @@ export default function ProjectWorkspacePage() {
           setShortcutsHelpOpen(true);
           break;
         case "set_tool":
+          e.preventDefault();
           setActiveTool(action.tool);
           break;
         case "toggle_snap":
@@ -459,6 +514,7 @@ export default function ProjectWorkspacePage() {
           setSnapEnabled(!snapEnabled);
           break;
         case "focus_selected":
+          e.preventDefault();
           if (selectedNode) triggerCameraCommand("focus");
           break;
         case "escape":
@@ -478,10 +534,20 @@ export default function ProjectWorkspacePage() {
           );
           if (toDelete.length > 0) {
             e.preventDefault();
-            for (const item of toDelete) {
-              void deleteNodeMutation.mutateAsync(item.id);
-            }
-            setSelectedNodeId(null);
+            setSaveStatus("saving");
+            void Promise.all(
+              toDelete.map((item) => deleteNodeMutation.mutateAsync(item.id))
+            )
+              .then(() => {
+                setSelectedNodeId(null);
+                setSaveStatus("saved");
+              })
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to delete selection"
+                )
+              );
           }
           break;
         }
@@ -493,9 +559,11 @@ export default function ProjectWorkspacePage() {
     return () => rootEl.removeEventListener("keydown", onKeyDown);
   }, [
     clipboardNodeIds,
+    commandPaletteOpen,
     deleteNodeMutation,
     duplicateNodeMutation,
     fullscreenMode,
+    hasWorkspaceData,
     pendingPlacementAsset,
     redoMutation,
     rightPanelOpen,
@@ -507,9 +575,11 @@ export default function ProjectWorkspacePage() {
     selectedNodeIds,
     setActiveTool,
     setClipboardNodeIds,
+    setCommandPaletteOpen,
     setFullscreenMode,
     setPendingPlacementAsset,
     setRightTab,
+    setSaveStatus,
     setSelectedNodeId,
     setShortcutsHelpOpen,
     setSnapEnabled,
@@ -692,9 +762,18 @@ export default function ProjectWorkspacePage() {
                       toast.error("Failed to save checkpoint", msg);
                     }
                   }}
-                  onDuplicateSelected={() => {
-                    if (selectedNode) {
-                      void duplicateNodeMutation.mutateAsync({ nodeId: selectedNode.id });
+                  onDuplicateSelected={async () => {
+                    if (!selectedNode) return;
+                    setSaveStatus("saving");
+                    try {
+                      await duplicateNodeMutation.mutateAsync({ nodeId: selectedNode.id });
+                      setSaveStatus("saved");
+                    } catch (err) {
+                      setSaveStatus(
+                        "save_failed",
+                        err instanceof Error ? err.message : "Failed to duplicate selection"
+                      );
+                      toast.error("Duplicate failed");
                     }
                   }}
                   onToggleSelectedVisibility={() => void handleToolbarHideShow()}
@@ -1409,127 +1488,138 @@ export default function ProjectWorkspacePage() {
                 </div>
 
                 {/* Mobile & Tablet Responsive Drawers (<1024px) */}
-                <div className="lg:hidden">
-                  <Drawer
-                    open={!fullscreenMode && leftPanelOpen}
-                    onClose={toggleLeftPanel}
-                    side="left"
-                    title="Scene & Asset Libraries"
-                  >
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-3 gap-1 rounded-starkSm border border-stark-border bg-stark-panel p-1 text-[10px] font-medium">
-                        {(
-                          [
-                            ["elements", "Elements"],
-                            ["scene", "Scene"],
-                            ["templates", "Templates"],
-                            ["materials", "Materials"],
-                            ["uploads", "Uploads"],
-                            ["my_assets", "My Assets"],
-                          ] as const
-                        ).map(([tabKey, tabLabel]) => (
+                {isMobileViewport && (
+                  <div className="lg:hidden">
+                    <Drawer
+                      open={!fullscreenMode && leftPanelOpen}
+                      onClose={toggleLeftPanel}
+                      side="left"
+                      title="Scene & Asset Libraries"
+                    >
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-3 gap-1 rounded-starkSm border border-stark-border bg-stark-panel p-1 text-[10px] font-medium">
+                          {(
+                            [
+                              ["elements", "Elements"],
+                              ["scene", "Scene"],
+                              ["templates", "Templates"],
+                              ["materials", "Materials"],
+                              ["uploads", "Uploads"],
+                              ["my_assets", "My Assets"],
+                            ] as const
+                          ).map(([tabKey, tabLabel]) => (
+                            <button
+                              key={tabKey}
+                              type="button"
+                              onClick={() => setLeftTab(tabKey)}
+                              className={`rounded px-1.5 py-1.5 transition-colors ${leftTab === tabKey
+                                ? "bg-stark-accentMuted/40 text-stark-accent"
+                                : "text-stark-muted hover:text-stark-text"
+                                }`}
+                            >
+                              {tabLabel}
+                            </button>
+                          ))}
+                        </div>
+                        {leftTab === "scene" ? (
+                          <SceneHierarchyTree
+                            projectId={project.id}
+                            sceneName={activeScene?.name ?? "Primary Scene"}
+                            nodes={sceneNodes}
+                          />
+                        ) : leftTab === "elements" ? (
+                          <ElementsLibraryPanel projectId={project.id} />
+                        ) : leftTab === "templates" ? (
+                          <TemplatesLibraryPanel projectId={project.id} />
+                        ) : leftTab === "materials" ? (
+                          <MaterialsLibraryPanel projectId={project.id} />
+                        ) : leftTab === "my_assets" ? (
+                          <MyAssetsPanel projectId={project.id} />
+                        ) : (
+                          <div className="space-y-4">
+                            <AssetUploadPanel projectId={project.id} />
+                            <CaptureSetManager
+                              projectId={project.id}
+                              captureSets={captureSets}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </Drawer>
+
+                    <Drawer
+                      open={!fullscreenMode && rightPanelOpen}
+                      onClose={toggleRightPanel}
+                      side="right"
+                      title={rightTab === "ai" ? "AI Design Assistant" : "Inspector"}
+                    >
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-1 rounded-starkSm border border-stark-border bg-stark-panel p-1 text-xs font-medium">
                           <button
-                            key={tabKey}
                             type="button"
-                            onClick={() => setLeftTab(tabKey)}
-                            className={`rounded px-1.5 py-1.5 transition-colors ${leftTab === tabKey
+                            onClick={() => setRightTab("inspector")}
+                            className={`rounded px-2 py-1.5 ${rightTab === "inspector"
                               ? "bg-stark-accentMuted/40 text-stark-accent"
-                              : "text-stark-muted hover:text-stark-text"
+                              : "text-stark-muted"
                               }`}
                           >
-                            {tabLabel}
+                            Inspector
                           </button>
-                        ))}
-                      </div>
-                      {leftTab === "scene" ? (
-                        <SceneHierarchyTree
-                          projectId={project.id}
-                          sceneName={activeScene?.name ?? "Primary Scene"}
-                          nodes={sceneNodes}
-                        />
-                      ) : leftTab === "elements" ? (
-                        <ElementsLibraryPanel projectId={project.id} />
-                      ) : leftTab === "templates" ? (
-                        <TemplatesLibraryPanel projectId={project.id} />
-                      ) : leftTab === "materials" ? (
-                        <MaterialsLibraryPanel projectId={project.id} />
-                      ) : leftTab === "my_assets" ? (
-                        <MyAssetsPanel projectId={project.id} />
-                      ) : (
-                        <div className="space-y-4">
-                          <AssetUploadPanel projectId={project.id} />
-                          <CaptureSetManager
+                          <button
+                            type="button"
+                            onClick={() => setRightTab("ai")}
+                            className={`rounded px-2 py-1.5 ${rightTab === "ai"
+                              ? "bg-stark-accentMuted/40 text-stark-accent"
+                              : "text-stark-muted"
+                              }`}
+                          >
+                            AI Assistant
+                          </button>
+                        </div>
+                        {rightTab === "ai" ? (
+                          <AIAssistantPanel
                             projectId={project.id}
+                            project={project}
+                            nodes={sceneNodes}
+                            selectedNode={selectedNode}
+                          />
+                        ) : selectedAsset ? (
+                          <AssetInspectorSection
+                            projectId={project.id}
+                            asset={selectedAsset}
                             captureSets={captureSets}
                           />
-                        </div>
-                      )}
-                    </div>
-                  </Drawer>
-
-                  <Drawer
-                    open={!fullscreenMode && rightPanelOpen}
-                    onClose={toggleRightPanel}
-                    side="right"
-                    title={rightTab === "ai" ? "AI Design Assistant" : "Inspector"}
-                  >
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 gap-1 rounded-starkSm border border-stark-border bg-stark-panel p-1 text-xs font-medium">
-                        <button
-                          type="button"
-                          onClick={() => setRightTab("inspector")}
-                          className={`rounded px-2 py-1.5 ${rightTab === "inspector"
-                            ? "bg-stark-accentMuted/40 text-stark-accent"
-                            : "text-stark-muted"
-                            }`}
-                        >
-                          Inspector
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRightTab("ai")}
-                          className={`rounded px-2 py-1.5 ${rightTab === "ai"
-                            ? "bg-stark-accentMuted/40 text-stark-accent"
-                            : "text-stark-muted"
-                            }`}
-                        >
-                          AI Assistant
-                        </button>
+                        ) : (
+                          <NodeAndDisplayInspector
+                            projectId={project.id}
+                            project={project}
+                            sceneName={activeScene?.name ?? "Primary Scene"}
+                            sceneCount={sceneCount}
+                            nodes={sceneNodes}
+                            selectedNode={selectedNode}
+                            representation={selectedNodeRep}
+                            totalAssets={totalProjectAssets}
+                            scaleStatus={latestCompletedJob?.latestRun?.scaleMetadata?.status ?? latestCompletedJob?.latestRun?.qualityReport?.scaleStatus ?? "arbitrary"}
+                          />
+                        )}
                       </div>
-                      {rightTab === "ai" ? (
-                        <AIAssistantPanel
-                          projectId={project.id}
-                          project={project}
-                          nodes={sceneNodes}
-                          selectedNode={selectedNode}
-                        />
-                      ) : selectedAsset ? (
-                        <AssetInspectorSection
-                          projectId={project.id}
-                          asset={selectedAsset}
-                          captureSets={captureSets}
-                        />
-                      ) : (
-                        <NodeAndDisplayInspector
-                          projectId={project.id}
-                          project={project}
-                          sceneName={activeScene?.name ?? "Primary Scene"}
-                          sceneCount={sceneCount}
-                          nodes={sceneNodes}
-                          selectedNode={selectedNode}
-                          representation={selectedNodeRep}
-                          totalAssets={totalProjectAssets}
-                          scaleStatus={latestCompletedJob?.latestRun?.scaleMetadata?.status ?? latestCompletedJob?.latestRun?.qualityReport?.scaleStatus ?? "arbitrary"}
-                        />
-                      )}
-                    </div>
-                  </Drawer>
-                </div>
+                    </Drawer>
+                  </div>
+                )}
 
                 <CommandPalette
+                  disableGlobalShortcut
                   activeProjectId={project.id}
                   onOpenExportGlb={() => {
-                    window.location.assign(getSceneExportGlbUrl(project.id));
+                    void downloadAuthenticatedFile(
+                      getSceneExportGlbUrl(project.id),
+                      `${project.name.replace(/[^a-z0-9-_]+/gi, "_") || "scene"}.glb`
+                    ).catch((err) =>
+                      toast.error(
+                        "Export failed",
+                        err instanceof Error ? err.message : "Could not export GLB"
+                      )
+                    );
                   }}
                   onStartReconstruction={() => setCenterTab("reconstruction")}
                 />

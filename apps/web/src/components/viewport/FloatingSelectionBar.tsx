@@ -128,7 +128,19 @@ export function FloatingSelectionBar({
       <IconButton
         size="sm"
         label="Duplicate (Ctrl/Cmd+D)"
-        onClick={() => void duplicateNodeMutation.mutateAsync({ nodeId: selectedNode.id })}
+        disabled={duplicateNodeMutation.isPending}
+        onClick={async () => {
+          setSaveStatus("saving");
+          try {
+            await duplicateNodeMutation.mutateAsync({ nodeId: selectedNode.id });
+            setSaveStatus("saved");
+          } catch (err) {
+            setSaveStatus(
+              "save_failed",
+              err instanceof Error ? err.message : "Duplicate failed"
+            );
+          }
+        }}
       >
         <Copy className="h-3.5 w-3.5" />
       </IconButton>
@@ -155,12 +167,21 @@ export function FloatingSelectionBar({
         size="sm"
         label={selectedNode.locked ? "Unlock" : "Lock"}
         active={selectedNode.locked}
-        onClick={() =>
-          void updateNodeMutation.mutateAsync({
-            nodeId: selectedNode.id,
-            input: { locked: !selectedNode.locked },
-          })
-        }
+        onClick={async () => {
+          setSaveStatus("saving");
+          try {
+            await updateNodeMutation.mutateAsync({
+              nodeId: selectedNode.id,
+              input: { locked: !selectedNode.locked },
+            });
+            setSaveStatus("saved");
+          } catch (err) {
+            setSaveStatus(
+              "save_failed",
+              err instanceof Error ? err.message : "Failed to toggle lock"
+            );
+          }
+        }}
       >
         {selectedNode.locked ? (
           <Lock className="h-3.5 w-3.5 text-amber-300" />
@@ -174,8 +195,17 @@ export function FloatingSelectionBar({
         label="Delete"
         disabled={selectedNode.locked}
         onClick={async () => {
-          await deleteNodeMutation.mutateAsync(selectedNode.id);
-          setSelectedNodeId(null);
+          setSaveStatus("saving");
+          try {
+            await deleteNodeMutation.mutateAsync(selectedNode.id);
+            setSelectedNodeId(null);
+            setSaveStatus("saved");
+          } catch (err) {
+            setSaveStatus(
+              "save_failed",
+              err instanceof Error ? err.message : "Delete failed"
+            );
+          }
         }}
         className="hover:text-stark-fault"
       >
@@ -205,12 +235,21 @@ export function FloatingSelectionBar({
             </button>
             <button
               type="button"
-              onClick={() => {
-                void updateNodeMutation.mutateAsync({
-                  nodeId: selectedNode.id,
-                  input: { visible: !selectedNode.visible },
-                });
+              onClick={async () => {
                 close();
+                setSaveStatus("saving");
+                try {
+                  await updateNodeMutation.mutateAsync({
+                    nodeId: selectedNode.id,
+                    input: { visible: !selectedNode.visible },
+                  });
+                  setSaveStatus("saved");
+                } catch (err) {
+                  setSaveStatus(
+                    "save_failed",
+                    err instanceof Error ? err.message : "Failed to toggle visibility"
+                  );
+                }
               }}
               className="flex w-full items-center gap-2 rounded-starkSm px-2 py-1.5 text-left text-stark-text hover:bg-stark-hover"
             >

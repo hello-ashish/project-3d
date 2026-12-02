@@ -47,8 +47,9 @@ import {
 } from "lucide-react";
 
 import { UserAccountMenu } from "@/components/layout/UserAccountMenu";
-import { Divider, IconButton, Popover, SegmentedControl } from "@/components/ui";
+import { Divider, IconButton, Popover, SegmentedControl, useToast } from "@/components/ui";
 import {
+  downloadAuthenticatedFile,
   getReconstructionArtifactUrl,
   getSceneExportGlbUrl,
   getSceneMultiExportUrl,
@@ -198,7 +199,20 @@ export function StudioTopToolbar({
     setShortcutsHelpOpen,
   } = useWorkspaceStore();
 
+  const toast = useToast();
   const [viewportWidth, setViewportWidth] = useState<number>(1440);
+
+  const handleExportDownload = async (url: string, filename: string) => {
+    try {
+      await downloadAuthenticatedFile(url, filename);
+      toast.success("Export downloaded", filename);
+    } catch (err) {
+      toast.error(
+        "Export failed",
+        err instanceof Error ? err.message : "Could not export scene file"
+      );
+    }
+  };
 
   useEffect(() => {
     const sync = () => setViewportWidth(window.innerWidth);
@@ -336,15 +350,20 @@ export function StudioTopToolbar({
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-stark-dim">
                   Project Archive
                 </div>
-                <a
-                  href={getStarkprojExportUrl(project.id)}
-                  download
-                  onClick={close}
-                  className="flex items-center justify-between rounded-starkSm px-2 py-1.5 text-xs font-medium text-stark-accent hover:bg-stark-hover"
+                <button
+                  type="button"
+                  onClick={() => {
+                    close();
+                    void handleExportDownload(
+                      getStarkprojExportUrl(project.id),
+                      `${project.name.replace(/[^a-z0-9-_]+/gi, "_") || "scene"}.starkproj`
+                    );
+                  }}
+                  className="flex w-full items-center justify-between rounded-starkSm px-2 py-1.5 text-left text-xs font-medium text-stark-accent hover:bg-stark-hover"
                 >
                   <span>Download .starkproj</span>
                   <Download className="h-3.5 w-3.5" />
-                </a>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -376,19 +395,20 @@ export function StudioTopToolbar({
                   <div className="grid grid-cols-1 gap-0.5">
                     {(["glb", "gltf", "obj", "stl", "ply"] as ExportModelFormat[]).map(
                       (fmt) => (
-                        <a
+                        <button
                           key={fmt}
-                          href={
-                            fmt === "glb"
-                              ? getSceneExportGlbUrl(project.id)
-                              : getSceneMultiExportUrl(project.id, fmt)
-                          }
-                          download
+                          type="button"
                           onClick={() => {
                             onSelectExportFormat(fmt);
                             close();
+                            void handleExportDownload(
+                              fmt === "glb"
+                                ? getSceneExportGlbUrl(project.id)
+                                : getSceneMultiExportUrl(project.id, fmt),
+                              `${project.name.replace(/[^a-z0-9-_]+/gi, "_") || "scene"}.${fmt}`
+                            );
                           }}
-                          className={`flex items-center justify-between rounded-starkSm px-2 py-1 text-xs hover:bg-stark-hover ${
+                          className={`flex w-full items-center justify-between rounded-starkSm px-2 py-1 text-left text-xs hover:bg-stark-hover ${
                             sceneExportFormat === fmt
                               ? "font-medium text-stark-accent"
                               : "text-stark-text"
@@ -396,7 +416,7 @@ export function StudioTopToolbar({
                         >
                           <span>Scene as {fmt.toUpperCase()}</span>
                           <Download className="h-3 w-3 text-stark-dim" />
-                        </a>
+                        </button>
                       )
                     )}
                   </div>
@@ -409,19 +429,24 @@ export function StudioTopToolbar({
                 {hasScanArtifactJob && (
                   <>
                     <Divider className="my-1" />
-                    <a
-                      href={getReconstructionArtifactUrl(
-                        project.id,
-                        hasScanArtifactJob.jobId,
-                        "processed_point_cloud"
-                      )}
-                      download
-                      onClick={close}
-                      className="flex items-center justify-between rounded-starkSm px-2 py-1.5 text-xs text-stark-text hover:bg-stark-hover"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close();
+                        void handleExportDownload(
+                          getReconstructionArtifactUrl(
+                            project.id,
+                            hasScanArtifactJob.jobId,
+                            "processed_point_cloud"
+                          ),
+                          `${project.name.replace(/[^a-z0-9-_]+/gi, "_") || "scan"}-point-cloud.ply`
+                        );
+                      }}
+                      className="flex w-full items-center justify-between rounded-starkSm px-2 py-1.5 text-left text-xs text-stark-text hover:bg-stark-hover"
                     >
                       <span>Scan Point Cloud (PLY)</span>
                       <Download className="h-3 w-3 text-stark-dim" />
-                    </a>
+                    </button>
                   </>
                 )}
               </div>

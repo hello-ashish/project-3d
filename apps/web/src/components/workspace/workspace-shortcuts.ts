@@ -64,6 +64,7 @@ export function shouldHandleWorkspaceShortcut(
   hasOpenDialog: boolean = false
 ): boolean {
   if (event.defaultPrevented) return false;
+  if (event.repeat) return false;
   if (isEditableTarget(event.target)) return false;
   if (activeElement && isEditableTarget(activeElement)) return false;
   if (hasOpenDialog) return false;
@@ -72,7 +73,7 @@ export function shouldHandleWorkspaceShortcut(
   if (
     targetObj &&
     typeof targetObj.closest === "function" &&
-    targetObj.closest("[role='dialog'], [aria-modal='true']")
+    targetObj.closest("[role='dialog'], [aria-modal='true'], [role='menu']")
   ) {
     return false;
   }

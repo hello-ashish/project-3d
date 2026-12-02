@@ -56,7 +56,7 @@ function quatToYawPitchRollDeg(q: {
 }): [number, number, number] {
   const euler = new THREE.Euler().setFromQuaternion(
     new THREE.Quaternion(q.x, q.y, q.z, q.w),
-    "YXZ"
+    "XYZ"
   );
   return [
     Number(((euler.x * 180) / Math.PI).toFixed(1)),
@@ -70,7 +70,7 @@ function yawPitchRollDegToQuat(rx: number, ry: number, rz: number) {
     (rx * Math.PI) / 180,
     (ry * Math.PI) / 180,
     (rz * Math.PI) / 180,
-    "YXZ"
+    "XYZ"
   );
   const q = new THREE.Quaternion().setFromEuler(euler);
   return {
@@ -654,7 +654,13 @@ export function SimpleObjectInspector({
             <Maximize2 className="h-3 w-3 text-stark-accent" />
             <span>
               Size ({unitShort})
-              {scaleStatus === "arbitrary" ? " · rel" : ""}
+              {scaleStatus === "arbitrary" &&
+              !selectedNode.assetDefinitionId &&
+              selectedNode.geometryType !== "parametric" &&
+              !selectedNode.metadata?.librarySlug &&
+              !selectedNode.metadata?.parametricComponent
+                ? " · rel"
+                : ""}
             </span>
           </span>
           <button

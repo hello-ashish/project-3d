@@ -50,8 +50,12 @@ function PreviewLightingEnv() {
 
 function GlbPreviewMesh({
   modelUrl,
+  onError,
+  onLoaded,
 }: {
   modelUrl: string;
+  onError: (msg: string) => void;
+  onLoaded: () => void;
 }) {
   const { camera } = useThree();
   const [group, setGroup] = useState<THREE.Group | null>(null);
@@ -59,6 +63,7 @@ function GlbPreviewMesh({
   useEffect(() => {
     const controller = new AbortController();
     let loaded: THREE.Group | null = null;
+    setGroup(null);
 
     void loadGlbModel(modelUrl, controller.signal)
       .then((g) => {
@@ -81,10 +86,13 @@ function GlbPreviewMesh({
 
         loaded = g;
         setGroup(g);
+        onLoaded();
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
+          const msg = err instanceof Error ? err.message : "3D model failed to load";
           console.error("3D library preview load error:", err);
+          onError(msg);
         }
       });
 
@@ -92,7 +100,7 @@ function GlbPreviewMesh({
       controller.abort();
       if (loaded) disposeObject3DResources(loaded);
     };
-  }, [modelUrl, camera]);
+  }, [modelUrl, camera, onError, onLoaded]);
 
   if (!group) return null;
   return <primitive object={group} />;
@@ -119,11 +127,25 @@ export function LibraryAssetPreviewModal({
   const [selectedLod, setSelectedLod] = useState<ModelLodLevel>("high");
   const [lightLevel, setLightLevel] = useState<"studio" | "bright" | "soft">("studio");
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedVariantId(null);
     setSelectedLod("high");
+    setPreviewError(null);
   }, [previewLibraryAssetId]);
+
+  useEffect(() => {
+    if (!previewLibraryAssetId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPreviewLibraryAssetId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewLibraryAssetId, setPreviewLibraryAssetId]);
 
   if (!previewLibraryAssetId) return null;
 
@@ -229,13 +251,23 @@ export function LibraryAssetPreviewModal({
                   <directionalLight position={[4, 7, 5]} intensity={lightLevel === "bright" ? 1.85 : lightLevel === "soft" ? 0.75 : 1.25} />
                   <directionalLight position={[-4, 3, -4]} intensity={lightLevel === "bright" ? 0.8 : 0.45} />
                   <gridHelper args={[6, 12, "#1e293b", "#0f172a"]} position={[0, -((dims.height ?? 1) * 0.5), 0]} />
-                  <GlbPreviewMesh modelUrl={modelUrl} />
+                  <GlbPreviewMesh
+                    modelUrl={modelUrl}
+                    onError={(msg) => setPreviewError(msg)}
+                    onLoaded={() => setPreviewError(null)}
+                  />
                   <OrbitControls
                     enablePan={false}
                     autoRotate={autoRotate}
                     autoRotateSpeed={2.0}
                   />
                 </Canvas>
+              )}
+              {previewError && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/90 p-4 text-center font-mono text-xs text-rose-300">
+                  <div>3D preview unavailable</div>
+                  <div className="mt-1 text-[10px] text-stark-dim">{previewError}</div>
+                </div>
               )}
 
               <div className="pointer-events-none absolute bottom-2 left-2 rounded border border-stark-border bg-stark-panel/85 px-2 py-0.5 font-mono text-[10px] text-stark-muted">

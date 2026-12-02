@@ -320,9 +320,10 @@ def recolor_point_cloud(
     )
 
 
-def compute_mesh_measurements(ply_bytes: bytes) -> dict[str, Any]:
-    with tempfile.NamedTemporaryFile(suffix=".ply") as tmp:
-        tmp.write(ply_bytes)
+def compute_mesh_measurements(mesh_bytes: bytes) -> dict[str, Any]:
+    suffix = ".glb" if mesh_bytes[:4] == b"glTF" else ".ply"
+    with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
+        tmp.write(mesh_bytes)
         tmp.flush()
         mesh = o3d.io.read_triangle_mesh(tmp.name)
 

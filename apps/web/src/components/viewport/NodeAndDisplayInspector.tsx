@@ -189,7 +189,7 @@ export function NodeAndDisplayInspector({
   const meshMeasureQuery = useMeshMeasurementsQuery(
     projectId,
     representation?.id ?? null,
-    isMeshSelected
+    isMeshSelected && interactionMode === "advanced"
   );
 
   const [tx, setTx] = useState("0");
@@ -1569,62 +1569,74 @@ export function NodeAndDisplayInspector({
       )}
 
       {/* Measurements & Scale Confidence */}
-      <div className="space-y-2 border-t border-stark-border pt-3">
-        <div className="flex items-center justify-between text-[10px] uppercase tracking-widest text-stark-dim">
-          <span>Measurements</span>
-          <Ruler className="h-3 w-3 text-stark-accent" />
-        </div>
-        <div className="space-y-1.5 border border-stark-border bg-stark-panel p-2.5 text-[10px]">
-          <div className="flex justify-between">
-            <span className="text-stark-dim">SCALE STATUS</span>
-            <Badge tone={scaleStatus === "arbitrary" ? "warn" : "ok"}>
-              {scaleStatus.toUpperCase()} ({unitShort})
-            </Badge>
+      {(() => {
+        const isCalibratedAsset =
+          scaleStatus !== "arbitrary" ||
+          Boolean(
+            selectedNode?.assetDefinitionId ||
+              selectedNode?.geometryType === "parametric" ||
+              selectedNode?.metadata?.librarySlug ||
+              selectedNode?.metadata?.parametricComponent
+          );
+        return (
+          <div className="space-y-2 border-t border-stark-border pt-3">
+            <div className="flex items-center justify-between text-[10px] uppercase tracking-widest text-stark-dim">
+              <span>Measurements</span>
+              <Ruler className="h-3 w-3 text-stark-accent" />
+            </div>
+            <div className="space-y-1.5 border border-stark-border bg-stark-panel p-2.5 text-[10px]">
+              <div className="flex justify-between">
+                <span className="text-stark-dim">SCALE STATUS</span>
+                <Badge tone={isCalibratedAsset ? "ok" : "warn"}>
+                  {isCalibratedAsset ? "CALIBRATED" : scaleStatus.toUpperCase()} ({unitShort})
+                </Badge>
+              </div>
+              {!isCalibratedAsset && (
+                <div className="border border-stark-warn/40 bg-stark-warn/10 p-1.5 text-[9px] text-stark-warn">
+                  Uncalibrated SfM scale: values reflect relative scene units, not
+                  verified physical dimensions.
+                </div>
+              )}
+              {bboxDims && (
+                <div className="flex justify-between">
+                  <span className="text-stark-dim">BBOX (W×H×D)</span>
+                  <span className="text-stark-text">
+                    {bboxDims.w.toFixed(2)} × {bboxDims.h.toFixed(2)} ×{" "}
+                    {bboxDims.d.toFixed(2)} {unitShort}
+                  </span>
+                </div>
+              )}
+              {isMeshSelected && meshMeasureQuery.data && (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-stark-dim">SURFACE AREA</span>
+                    <span className="text-stark-accent">
+                      {meshMeasureQuery.data.surfaceArea.toFixed(4)} {unitShort}²
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-stark-dim">TRIANGLES</span>
+                    <span className="text-stark-text">
+                      {meshMeasureQuery.data.triangleCount.toLocaleString()}
+                    </span>
+                  </div>
+                </>
+              )}
+              {activeMeasure && (
+                <div className="flex justify-between border-t border-stark-border pt-1">
+                  <span className="text-stark-dim">
+                    {measureMode === "distance" ? "PICKED DISTANCE" : "PICKED ANGLE"}
+                  </span>
+                  <span className="font-semibold text-stark-accent">
+                    {activeMeasure.label}
+                    {measureMode === "distance" ? ` ${unitShort}` : ""}
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
-          {scaleStatus === "arbitrary" && (
-            <div className="border border-stark-warn/40 bg-stark-warn/10 p-1.5 text-[9px] text-stark-warn">
-              Uncalibrated SfM scale: values reflect relative scene units, not
-              verified physical dimensions.
-            </div>
-          )}
-          {bboxDims && (
-            <div className="flex justify-between">
-              <span className="text-stark-dim">BBOX (W×H×D)</span>
-              <span className="text-stark-text">
-                {bboxDims.w.toFixed(2)} × {bboxDims.h.toFixed(2)} ×{" "}
-                {bboxDims.d.toFixed(2)} {unitShort}
-              </span>
-            </div>
-          )}
-          {isMeshSelected && meshMeasureQuery.data && (
-            <>
-              <div className="flex justify-between">
-                <span className="text-stark-dim">SURFACE AREA</span>
-                <span className="text-stark-accent">
-                  {meshMeasureQuery.data.surfaceArea.toFixed(4)} {unitShort}²
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-stark-dim">TRIANGLES</span>
-                <span className="text-stark-text">
-                  {meshMeasureQuery.data.triangleCount.toLocaleString()}
-                </span>
-              </div>
-            </>
-          )}
-          {activeMeasure && (
-            <div className="flex justify-between border-t border-stark-border pt-1">
-              <span className="text-stark-dim">
-                {measureMode === "distance" ? "PICKED DISTANCE" : "PICKED ANGLE"}
-              </span>
-              <span className="font-semibold text-stark-accent">
-                {activeMeasure.label}
-                {measureMode === "distance" ? ` ${unitShort}` : ""}
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Section Clip Plane */}
       <div className="space-y-2 border-t border-stark-border pt-3">

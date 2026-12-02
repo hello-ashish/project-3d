@@ -386,7 +386,7 @@ export function MyAssetsPanel({
                   className="group relative flex flex-col border border-stark-border bg-stark-panel transition-colors hover:border-stark-borderStrong"
                 >
                   {/* Thumbnail */}
-                  <div className="relative h-24 w-full overflow-hidden bg-stark-bg">
+                  <div className="relative aspect-[4/3] min-h-[100px] w-full shrink-0 overflow-hidden border-b border-stark-border bg-stark-bg">
                     <ModelThumbnail3D
                       assetId={item.id}
                       name={item.name}
