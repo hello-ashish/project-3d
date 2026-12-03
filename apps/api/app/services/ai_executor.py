@@ -72,23 +72,45 @@ def _instantiate_asset_node_in_tx(
     project: ProjectModel,
     scene: SceneModel,
     slug: str,
+    asset_definition_id: str | UUID | None = None,
     name: str | None = None,
     position: dict[str, Any] | None = None,
     rot_y_deg: float = 0.0,
     parametric_config: dict[str, Any] | None = None,
+    dimensions: dict[str, Any] | None = None,
     material_id: str | None = None,
     material_overrides: dict[str, Any] | None = None,
     parent_id: UUID | None = None,
     exact_center_y: bool = False,
 ) -> SceneNodeModel:
     ensure_library_seeded(db)
-    asset_def = db.scalar(select(AssetDefinitionModel).where(AssetDefinitionModel.slug == slug))
+    asset_def: AssetDefinitionModel | None = None
+    if asset_definition_id:
+        asset_def = db.scalar(
+            select(AssetDefinitionModel).where(
+                AssetDefinitionModel.id == asset_definition_id,
+                AssetDefinitionModel.is_active.is_(True),
+            )
+        )
+    if asset_def is None:
+        asset_def = db.scalar(
+            select(AssetDefinitionModel).where(
+                AssetDefinitionModel.slug == slug,
+                AssetDefinitionModel.is_active.is_(True),
+            )
+        )
     if asset_def is None:
         raise AppError(f"Catalog asset '{slug}' not found.", code="LIBRARY_ASSET_NOT_FOUND", status_code=404)
+    if not asset_def.is_public and asset_def.owner_id and asset_def.owner_id != project.owner_id:
+        raise AppError("Asset is private to another user.", code="FORBIDDEN", status_code=403)
 
     params = copy.deepcopy(asset_def.default_parameters or {})
     if parametric_config:
         params.update(parametric_config)
+    if dimensions and asset_def.slug in PARAMETRIC_DEFINITIONS:
+        for k in ("width", "height", "depth", "length"):
+            if dimensions.get(k) is not None and k in (asset_def.default_parameters or {}):
+                params[k] = dimensions[k]
     if asset_def.slug in PARAMETRIC_DEFINITIONS:
         params = validate_and_normalize_parameters(asset_def.slug, params)
 
@@ -102,10 +124,18 @@ def _instantiate_asset_node_in_tx(
         variant_overrides=mat_ov,
     )
     tri_count = int(gen_meta.get("triangleCount") or asset_def.polygon_count or 12)
-    local_bounds = gen_meta.get("bounds") or {
+    local_bounds = gen_meta.get("bounds") or asset_def.bounding_box or {
         "min": {"x": -0.5, "y": -0.5, "z": -0.5},
         "max": {"x": 0.5, "y": 0.5, "z": 0.5},
     }
+    if asset_def.model_storage_key and asset_def.slug not in PARAMETRIC_DEFINITIONS:
+        try:
+            from app.services.storage import get_storage_adapter
+            stored_glb = get_storage_adapter().get_bytes(asset_def.model_storage_key)
+            if stored_glb[:4] == b"glTF":
+                glb_bytes = stored_glb
+        except Exception:
+            pass
 
     pos = position or {"x": 0.0, "y": 0.0, "z": 0.0}
     px = float(pos.get("x", 0.0))
@@ -134,21 +164,7 @@ def _instantiate_asset_node_in_tx(
         scale=Vector3(x=1.0, y=1.0, z=1.0),
     ).model_dump(mode="json")
 
-    if abs(rot_y_deg % 180.0 - 90.0) < 1e-3:
-        eff_local_bounds = {
-            "min": {
-                "x": round(float(local_bounds["min"]["z"]), 4),
-                "y": round(float(local_bounds["min"]["y"]), 4),
-                "z": round(float(local_bounds["min"]["x"]), 4),
-            },
-            "max": {
-                "x": round(float(local_bounds["max"]["z"]), 4),
-                "y": round(float(local_bounds["max"]["y"]), 4),
-                "z": round(float(local_bounds["max"]["x"]), 4),
-            },
-        }
-    else:
-        eff_local_bounds = local_bounds
+    world_bounds = compute_transformed_world_bounds(local_bounds, xf) or local_bounds
 
     node = SceneNodeModel(
         scene_id=scene.id,
@@ -165,7 +181,7 @@ def _instantiate_asset_node_in_tx(
         parametric_config=params,
         material_overrides=mat_ov,
         instance_properties={"lod": "high", "createdBy": "ai_assistant"},
-        bounds=eff_local_bounds,
+        bounds=world_bounds,
         sort_order=35,
         metadata_json={
             "librarySlug": asset_def.slug,
@@ -277,15 +293,107 @@ def execute_phase7_ai_operation(
             project=project,
             scene=scene,
             slug=slug,
+            asset_definition_id=params.get("assetDefinitionId"),
             name=params.get("name"),
             position=params.get("position"),
             rot_y_deg=float(params.get("rotationYDeg", 0.0)),
             parametric_config=params.get("parametricConfig"),
+            dimensions=params.get("dimensions"),
             material_id=params.get("materialId"),
             material_overrides=params.get("materialOverrides"),
         )
         created_nodes_acc.append(node)
         selected_node_ids.append(node.id)
+        return True
+
+    if op_type == "replace_object":
+        ensure_library_seeded(db)
+        slug = str(params.get("assetSlug") or "")
+        asset_def_id = params.get("assetDefinitionId")
+        target_def: AssetDefinitionModel | None = None
+        if asset_def_id:
+            target_def = db.scalar(
+                select(AssetDefinitionModel).where(
+                    AssetDefinitionModel.id == asset_def_id,
+                    AssetDefinitionModel.is_active.is_(True),
+                )
+            )
+        if target_def is None and slug:
+            target_def = db.scalar(
+                select(AssetDefinitionModel).where(
+                    AssetDefinitionModel.slug == slug,
+                    AssetDefinitionModel.is_active.is_(True),
+                )
+            )
+        if target_def is None:
+            raise AppError("Replacement asset not found.", code="LIBRARY_ASSET_NOT_FOUND", status_code=404)
+        for tid in targets:
+            node = db.scalar(select(SceneNodeModel).where(SceneNodeModel.id == tid, SceneNodeModel.scene_id == scene.id))
+            if node is None:
+                raise AppError("Target node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+            old_snap = {
+                "name": node.name,
+                "assetDefinitionId": str(node.asset_definition_id) if node.asset_definition_id else None,
+                "assetVersion": node.asset_version,
+                "geometryType": node.geometry_type,
+                "parametricConfig": copy.deepcopy(node.parametric_config),
+                "representationId": str(node.representation_id) if node.representation_id else None,
+                "bounds": copy.deepcopy(node.bounds),
+                "materialOverrides": copy.deepcopy(node.material_overrides),
+                "metadata": copy.deepcopy(node.metadata_json),
+            }
+            new_params = copy.deepcopy(target_def.default_parameters or {})
+            if isinstance(params.get("parametricConfig"), dict):
+                new_params.update(params["parametricConfig"])
+            if target_def.slug in PARAMETRIC_DEFINITIONS:
+                new_params = validate_and_normalize_parameters(target_def.slug, new_params)
+            preserve_mat = bool(params.get("preserveMaterial", True))
+            next_mat_ov = (
+                copy.deepcopy(node.material_overrides)
+                if preserve_mat and node.material_overrides
+                else (_build_material_patch(params.get("materialId"), params.get("materialOverrides")) if (params.get("materialId") or params.get("materialOverrides")) else None)
+            )
+            glb_bytes, gen_meta = build_library_asset_glb(target_def.slug, new_params, variant_overrides=next_mat_ov)
+            loc_b = gen_meta.get("bounds") or target_def.bounding_box or {"min": {"x": -0.5, "y": -0.5, "z": -0.5}, "max": {"x": 0.5, "y": 0.5, "z": 0.5}}
+            tri_count = int(gen_meta.get("triangleCount") or target_def.polygon_count or 12)
+            _, new_rep = _persist_new_glb_representation(
+                db=db,
+                project=project,
+                scene=scene,
+                source_rep=None,
+                glb_bytes=glb_bytes,
+                bounds=loc_b,
+                triangle_count=tri_count,
+                label=f"replace_{target_def.slug.replace('.', '_')}",
+                op_tag="ai_replace_object",
+            )
+            new_rep.node_id = node.id
+            db.add(new_rep)
+            world_b = compute_transformed_world_bounds(loc_b, node.transform) or loc_b
+            new_name = str(params.get("name") or target_def.name)
+            new_meta = {
+                **(node.metadata_json or {}),
+                "librarySlug": target_def.slug,
+                "categoryId": target_def.category_id or target_def.category,
+                "replacedByAi": True,
+            }
+            fwd_snap = {
+                "name": new_name,
+                "assetDefinitionId": str(target_def.id),
+                "assetVersion": target_def.version,
+                "geometryType": target_def.geometry_type,
+                "parametricConfig": copy.deepcopy(new_params),
+                "representationId": str(new_rep.id),
+                "bounds": copy.deepcopy(world_b),
+                "materialOverrides": copy.deepcopy(next_mat_ov),
+                "metadata": copy.deepcopy(new_meta),
+            }
+            _apply_node_patch(node, fwd_snap)
+            db.add(node)
+            db.flush()
+            patch_inv_acc.append({"nodeId": str(node.id), "patch": old_snap})
+            patch_fwd_acc.append({"nodeId": str(node.id), "patch": fwd_snap})
+            selected_node_ids.append(node.id)
         return True
 
     if op_type == "create_room":
@@ -296,37 +404,109 @@ def execute_phase7_ai_operation(
         ft = 0.16
         wall_mat = str(params.get("wallMaterialId") or "mat.plaster")
         floor_mat = str(params.get("floorMaterialId") or "mat.light_oak")
+        base_elev = float(params.get("elevation", 0.0))
+        skip_floor = bool(params.get("skipFloor", False))
+        door_wall = str(params.get("doorWall") or "south").lower()
 
-        floor_n = _instantiate_asset_node_in_tx(
-            db=db,
-            project=project,
-            scene=scene,
-            slug="arch.floor",
-            name="Room Floor Slab",
-            position={"x": 0.0, "y": 0.0, "z": 0.0},
-            parametric_config={"length": w, "width": l, "thickness": ft, "elevation": 0.0},
-            material_id=floor_mat,
-        )
-        created_nodes_acc.append(floor_n)
+        if not skip_floor:
+            floor_n = _instantiate_asset_node_in_tx(
+                db=db,
+                project=project,
+                scene=scene,
+                slug="arch.floor",
+                name=str(params.get("floorName") or "Room Floor Slab"),
+                position={"x": float(params.get("centerX", 0.0)), "y": base_elev, "z": float(params.get("centerZ", 0.0))},
+                parametric_config={"length": w, "width": l, "thickness": ft, "elevation": 0.0},
+                material_id=floor_mat,
+            )
+            created_nodes_acc.append(floor_n)
+        cx_off = float(params.get("centerX", 0.0))
+        cz_off = float(params.get("centerZ", 0.0))
+        wall_base_y = base_elev + (0.0 if skip_floor else ft)
 
         hx, hz = w * 0.5, l * 0.5
         side_len = max(0.8, round(l - 2.0 * th, 3))
-        north_openings = (
-            [{"id": "op_w1", "type": "window", "xOffset": 0.0, "sillHeight": 0.9, "width": min(1.6, w * 0.4), "height": 1.2, "panes": 2}]
-            if params.get("includeWindow")
+        win_count = max(
+            0,
+            min(
+                6,
+                int(params["windowCount"])
+                if params.get("windowCount") is not None
+                else (1 if params.get("includeWindow") else 0),
+            ),
+        )
+        door_count = max(
+            0,
+            min(
+                4,
+                int(params["doorCount"])
+                if params.get("doorCount") is not None
+                else (1 if params.get("includeDoor") else 0),
+            ),
+        )
+
+        north_win_count = min(2, win_count)
+        east_win_count = 1 if win_count >= 3 else 0
+        west_win_count = 1 if win_count >= 4 else 0
+        extra_north = max(0, win_count - 4)
+        north_win_count += extra_north
+
+        win_h = min(1.2, max(0.6, h - 1.3))
+        north_win_w = round(min(1.4, max(0.75, (w - 0.9) / max(1, north_win_count) * 0.65)), 3)
+        north_offsets = (
+            [round((i - (north_win_count - 1) * 0.5) * (w / (north_win_count + 0.5)), 3) for i in range(north_win_count)]
+            if north_win_count > 1
+            else ([0.0] if north_win_count == 1 else [])
+        )
+        north_openings = [
+            {
+                "id": f"op_w_n{i + 1}",
+                "type": "window",
+                "xOffset": off,
+                "sillHeight": 0.9,
+                "width": north_win_w,
+                "height": win_h,
+                "panes": 2,
+            }
+            for i, off in enumerate(north_offsets)
+        ]
+
+        side_win_w = round(min(1.4, max(0.75, side_len * 0.38)), 3)
+        east_openings = (
+            [{"id": "op_w_e1", "type": "window", "xOffset": 0.0, "sillHeight": 0.9, "width": side_win_w, "height": win_h, "panes": 2}]
+            if east_win_count
             else []
         )
-        south_openings = (
-            [{"id": "op_d1", "type": "door", "xOffset": 0.0, "sillHeight": 0.0, "width": 0.96, "height": min(2.1, h - 0.25), "openingDirection": "inward_right"}]
-            if params.get("includeDoor")
+        west_openings = (
+            [{"id": "op_w_w1", "type": "window", "xOffset": 0.0, "sillHeight": 0.9, "width": side_win_w, "height": win_h, "panes": 2}]
+            if west_win_count
             else []
         )
 
+        south_door_count = 1 if (door_count >= 1 and door_wall == "south") else 0
+        north_door_count = 1 if (door_count >= 1 and door_wall == "north") else 0
+        extra_door_east = (door_count >= 2 or door_wall == "east") and door_count >= 1 and not east_openings
+        door_h = min(2.1, max(1.5, h - 0.25))
+        door_w = float(params.get("doorWidth", 0.96))
+        south_openings = (
+            [{"id": "op_d1", "type": "door", "xOffset": 0.0, "sillHeight": 0.0, "width": door_w, "height": door_h, "openingDirection": "inward_right"}]
+            if south_door_count
+            else []
+        )
+        if north_door_count:
+            north_openings.append(
+                {"id": "op_d_n1", "type": "door", "xOffset": 0.0, "sillHeight": 0.0, "width": door_w, "height": door_h, "openingDirection": "inward_right"}
+            )
+        if extra_door_east:
+            east_openings.append(
+                {"id": "op_d2", "type": "door", "xOffset": 0.0, "sillHeight": 0.0, "width": 0.96, "height": door_h, "openingDirection": "inward_right"}
+            )
+
         wall_specs = [
-            ("North Wall", 0.0, -hz + th * 0.5, 0.0, w, north_openings),
-            ("South Wall", 0.0, hz - th * 0.5, 0.0, w, south_openings),
-            ("West Wall", -hx + th * 0.5, 0.0, 90.0, side_len, []),
-            ("East Wall", hx - th * 0.5, 0.0, 90.0, side_len, []),
+            ("North Wall", cx_off + 0.0, cz_off - hz + th * 0.5, 0.0, w, north_openings),
+            ("South Wall", cx_off + 0.0, cz_off + hz - th * 0.5, 0.0, w, south_openings),
+            ("West Wall", cx_off - hx + th * 0.5, cz_off + 0.0, 90.0, side_len, west_openings),
+            ("East Wall", cx_off + hx - th * 0.5, cz_off + 0.0, 90.0, side_len, east_openings),
         ]
         for wname, wx, wz, wrot, wlen, wopen in wall_specs:
             wn = _instantiate_asset_node_in_tx(
@@ -335,7 +515,7 @@ def execute_phase7_ai_operation(
                 scene=scene,
                 slug="arch.wall",
                 name=wname,
-                position={"x": round(wx, 4), "y": ft, "z": round(wz, 4)},
+                position={"x": round(wx, 4), "y": wall_base_y, "z": round(wz, 4)},
                 rot_y_deg=wrot,
                 parametric_config={"length": wlen, "height": h, "thickness": th, "openings": wopen},
                 material_id=wall_mat,
@@ -343,28 +523,59 @@ def execute_phase7_ai_operation(
             created_nodes_acc.append(wn)
             selected_node_ids.append(wn.id)
 
-        if params.get("includeWindow"):
+        win_placements: list[tuple[float, float, float, float]] = [
+            (cx_off + off, round(cz_off - hz + th * 0.5, 4), 0.0, north_win_w) for off in north_offsets
+        ]
+        if east_win_count:
+            win_placements.append((round(cx_off + hx - th * 0.5, 4), cz_off + 0.0, 90.0, side_win_w))
+        if west_win_count:
+            win_placements.append((round(cx_off - hx + th * 0.5, 4), cz_off + 0.0, 90.0, side_win_w))
+        for idx, (wx_pos, wz_pos, w_rot, ww) in enumerate(win_placements, start=1):
+            win_label = "Room Window" if len(win_placements) == 1 else f"Room Window {idx}"
             win_n = _instantiate_asset_node_in_tx(
                 db=db,
                 project=project,
                 scene=scene,
                 slug="arch.window",
-                name="Room Window",
-                position={"x": 0.0, "y": ft + 0.9, "z": round(-hz + th * 0.5, 4)},
-                parametric_config={"width": min(1.6, w * 0.4), "height": 1.2},
+                name=win_label,
+                position={"x": wx_pos, "y": wall_base_y + 0.9, "z": wz_pos},
+                rot_y_deg=w_rot,
+                parametric_config={"width": ww, "height": win_h},
             )
             created_nodes_acc.append(win_n)
-        if params.get("includeDoor"):
+
+        door_placements: list[tuple[float, float, float]] = []
+        if south_door_count:
+            door_placements.append((cx_off + 0.0, round(cz_off + hz - th * 0.5, 4), 0.0))
+        if north_door_count:
+            door_placements.append((cx_off + 0.0, round(cz_off - hz + th * 0.5, 4), 0.0))
+        if extra_door_east:
+            door_placements.append((round(cx_off + hx - th * 0.5, 4), cz_off + 0.0, 90.0))
+        for idx, (dx_pos, dz_pos, d_rot) in enumerate(door_placements, start=1):
+            door_label = "Room Door" if len(door_placements) == 1 else f"Room Door {idx}"
             door_n = _instantiate_asset_node_in_tx(
                 db=db,
                 project=project,
                 scene=scene,
                 slug="arch.door",
-                name="Room Door",
-                position={"x": 0.0, "y": ft, "z": round(hz - th * 0.5, 4)},
-                parametric_config={"width": 0.96, "height": min(2.1, h - 0.25)},
+                name=door_label,
+                position={"x": dx_pos, "y": wall_base_y, "z": dz_pos},
+                rot_y_deg=d_rot,
+                parametric_config={"width": door_w if idx == 1 else 0.96, "height": door_h},
             )
             created_nodes_acc.append(door_n)
+        if bool(params.get("includeRoof")):
+            roof_n = _instantiate_asset_node_in_tx(
+                db=db,
+                project=project,
+                scene=scene,
+                slug="arch.roof",
+                name="Room Flat Roof",
+                position={"x": cx_off, "y": wall_base_y + h, "z": cz_off},
+                parametric_config={"width": w + 0.4, "length": l + 0.4, "height": 0.28, "pitchDeg": 0.0},
+                material_id=str(params.get("roofMaterialId") or "mat.roof_shingle"),
+            )
+            created_nodes_acc.append(roof_n)
         return True
 
     if op_type == "create_layout":
@@ -466,9 +677,12 @@ def execute_phase7_ai_operation(
             if node is None:
                 raise AppError("Target node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
             old_ov = copy.deepcopy(node.material_overrides)
-            patch_inv_acc.append({"nodeId": str(node.id), "patch": {"materialOverrides": old_ov}})
-            patch_fwd_acc.append({"nodeId": str(node.id), "patch": {"materialOverrides": mat_ov}})
+            old_ip = copy.deepcopy(node.instance_properties or {})
+            next_ip = {**old_ip, "hasMaterialOverride": True}
+            patch_inv_acc.append({"nodeId": str(node.id), "patch": {"materialOverrides": old_ov, "instanceProperties": old_ip}})
+            patch_fwd_acc.append({"nodeId": str(node.id), "patch": {"materialOverrides": mat_ov, "instanceProperties": next_ip}})
             node.material_overrides = mat_ov
+            node.instance_properties = next_ip
             db.add(node)
             selected_node_ids.append(node.id)
         return True
@@ -507,6 +721,25 @@ def execute_phase7_ai_operation(
         selected_node_ids.append(grp.id)
         return True
 
+    if op_type == "ungroup_objects":
+        for tid in targets:
+            grp = db.scalar(select(SceneNodeModel).where(SceneNodeModel.id == tid, SceneNodeModel.scene_id == scene.id))
+            if grp is None or grp.node_type != "group":
+                continue
+            children = list(
+                db.scalars(select(SceneNodeModel).where(SceneNodeModel.scene_id == scene.id, SceneNodeModel.parent_id == grp.id)).all()
+            )
+            for ch in children:
+                patch_inv_acc.append({"nodeId": str(ch.id), "patch": {"parentId": str(grp.id)}})
+                patch_fwd_acc.append({"nodeId": str(ch.id), "patch": {"parentId": str(grp.parent_id) if grp.parent_id else None}})
+                ch.parent_id = grp.parent_id
+                db.add(ch)
+                selected_node_ids.append(ch.id)
+            deleted_snaps_acc.append(_snapshot_node(grp))
+            db.delete(grp)
+            db.flush()
+        return True
+
     if op_type == "align_objects":
         mode = str(params.get("mode") or "symmetric_x")
         target_nodes = list(
@@ -532,42 +765,121 @@ def execute_phase7_ai_operation(
                     patch_fwd_acc.append({"nodeId": str(n.id), "patch": {"transform": new_xf, "bounds": new_b}})
                     _apply_node_patch(n, {"transform": new_xf, "bounds": new_b})
                     db.add(n)
+            elif mode in (
+                "left",
+                "right",
+                "front",
+                "back",
+                "top",
+                "bottom",
+                "center_x",
+                "center_y",
+                "center_z",
+                "distribute_x",
+                "distribute_y",
+                "distribute_z",
+            ):
+                all_scene_nodes = list(
+                    db.scalars(select(SceneNodeModel).where(SceneNodeModel.scene_id == scene.id)).all()
+                )
+                world_mats = _compute_world_matrix_map(all_scene_nodes)
+                aabbs = {n.id: _node_world_aabb(n, world_mats[n.id]) for n in target_nodes}
+                deltas: dict[UUID, tuple[float, float, float]] = {}
+                if mode == "left":
+                    tx = min(aabbs[n.id][0][0] for n in target_nodes)
+                    deltas = {n.id: (tx - aabbs[n.id][0][0], 0.0, 0.0) for n in target_nodes}
+                elif mode == "right":
+                    tx = max(aabbs[n.id][1][0] for n in target_nodes)
+                    deltas = {n.id: (tx - aabbs[n.id][1][0], 0.0, 0.0) for n in target_nodes}
+                elif mode == "center_x":
+                    ax = sum((aabbs[n.id][0][0] + aabbs[n.id][1][0]) * 0.5 for n in target_nodes) / len(target_nodes)
+                    deltas = {n.id: (ax - (aabbs[n.id][0][0] + aabbs[n.id][1][0]) * 0.5, 0.0, 0.0) for n in target_nodes}
+                elif mode == "bottom":
+                    ty = min(aabbs[n.id][0][1] for n in target_nodes)
+                    deltas = {n.id: (0.0, ty - aabbs[n.id][0][1], 0.0) for n in target_nodes}
+                elif mode == "top":
+                    ty = max(aabbs[n.id][1][1] for n in target_nodes)
+                    deltas = {n.id: (0.0, ty - aabbs[n.id][1][1], 0.0) for n in target_nodes}
+                elif mode == "center_y":
+                    ay = sum((aabbs[n.id][0][1] + aabbs[n.id][1][1]) * 0.5 for n in target_nodes) / len(target_nodes)
+                    deltas = {n.id: (0.0, ay - (aabbs[n.id][0][1] + aabbs[n.id][1][1]) * 0.5, 0.0) for n in target_nodes}
+                elif mode == "back":
+                    tz = min(aabbs[n.id][0][2] for n in target_nodes)
+                    deltas = {n.id: (0.0, 0.0, tz - aabbs[n.id][0][2]) for n in target_nodes}
+                elif mode == "front":
+                    tz = max(aabbs[n.id][1][2] for n in target_nodes)
+                    deltas = {n.id: (0.0, 0.0, tz - aabbs[n.id][1][2]) for n in target_nodes}
+                elif mode == "center_z":
+                    az = sum((aabbs[n.id][0][2] + aabbs[n.id][1][2]) * 0.5 for n in target_nodes) / len(target_nodes)
+                    deltas = {n.id: (0.0, 0.0, az - (aabbs[n.id][0][2] + aabbs[n.id][1][2]) * 0.5) for n in target_nodes}
+                else:
+                    axis_idx = {"distribute_x": 0, "distribute_y": 1, "distribute_z": 2}[mode]
+                    ordered = sorted(
+                        target_nodes,
+                        key=lambda n: (aabbs[n.id][0][axis_idx] + aabbs[n.id][1][axis_idx]) * 0.5,
+                    )
+                    s_c = (aabbs[ordered[0].id][0][axis_idx] + aabbs[ordered[0].id][1][axis_idx]) * 0.5
+                    e_c = (aabbs[ordered[-1].id][0][axis_idx] + aabbs[ordered[-1].id][1][axis_idx]) * 0.5
+                    for i, n in enumerate(ordered):
+                        cur_c = (aabbs[n.id][0][axis_idx] + aabbs[n.id][1][axis_idx]) * 0.5
+                        want_c = s_c + ((e_c - s_c) * i / float(len(ordered) - 1))
+                        vec = [0.0, 0.0, 0.0]
+                        vec[axis_idx] = want_c - cur_c
+                        deltas[n.id] = (vec[0], vec[1], vec[2])
+
+                for n in target_nodes:
+                    dx, dy, dz = deltas[n.id]
+                    old_xf = copy.deepcopy(n.transform or {})
+                    new_xf = copy.deepcopy(old_xf)
+                    new_t = dict(new_xf.get("translation") or {"x": 0.0, "y": 0.0, "z": 0.0})
+                    new_t["x"] = round(float(new_t.get("x", 0.0)) + dx, 4)
+                    new_t["y"] = round(float(new_t.get("y", 0.0)) + dy, 4)
+                    new_t["z"] = round(float(new_t.get("z", 0.0)) + dz, 4)
+                    new_xf["translation"] = new_t
+                    old_b = copy.deepcopy(n.bounds)
+                    new_b = recompute_node_world_bounds(db, n, new_xf, old_transform=old_xf)
+                    patch_inv_acc.append({"nodeId": str(n.id), "patch": {"transform": old_xf, "bounds": old_b}})
+                    patch_fwd_acc.append({"nodeId": str(n.id), "patch": {"transform": new_xf, "bounds": new_b}})
+                    _apply_node_patch(n, {"transform": new_xf, "bounds": new_b})
+                    db.add(n)
             selected_node_ids.extend(n.id for n in target_nodes)
         return True
 
     if op_type == "duplicate_object":
-        src = db.scalar(select(SceneNodeModel).where(SceneNodeModel.id == targets[0], SceneNodeModel.scene_id == scene.id))
-        if src is None:
-            raise AppError("Source node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
         off = params.get("offset") or {"x": 1.4, "y": 0.0, "z": 0.0}
-        xf = copy.deepcopy(src.transform or {})
-        tr = dict(xf.get("translation") or {"x": 0.0, "y": 0.0, "z": 0.0})
-        tr["x"] = round(float(tr.get("x", 0.0)) + float(off.get("x", 0.0)), 4)
-        tr["y"] = round(float(tr.get("y", 0.0)) + float(off.get("y", 0.0)), 4)
-        tr["z"] = round(float(tr.get("z", 0.0)) + float(off.get("z", 0.0)), 4)
-        xf["translation"] = tr
-        dup = SceneNodeModel(
-            scene_id=scene.id,
-            parent_id=src.parent_id,
-            name=f"{src.name} (Copy)",
-            node_type=src.node_type,
-            transform=xf,
-            visible=True,
-            locked=False,
-            representation_id=src.representation_id,
-            asset_definition_id=src.asset_definition_id,
-            asset_version=src.asset_version,
-            geometry_type=src.geometry_type,
-            parametric_config=copy.deepcopy(src.parametric_config),
-            material_overrides=copy.deepcopy(src.material_overrides),
-            bounds=copy.deepcopy(src.bounds),
-            sort_order=src.sort_order + 1,
-            metadata_json=copy.deepcopy(src.metadata_json or {}),
-        )
-        db.add(dup)
-        db.flush()
-        created_nodes_acc.append(dup)
-        selected_node_ids.append(dup.id)
+        for idx, src_id in enumerate(targets):
+            src = db.scalar(select(SceneNodeModel).where(SceneNodeModel.id == src_id, SceneNodeModel.scene_id == scene.id))
+            if src is None:
+                raise AppError("Source node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+            step = idx + 1
+            xf = copy.deepcopy(src.transform or {})
+            tr = dict(xf.get("translation") or {"x": 0.0, "y": 0.0, "z": 0.0})
+            tr["x"] = round(float(tr.get("x", 0.0)) + float(off.get("x", 0.0)) * step, 4)
+            tr["y"] = round(float(tr.get("y", 0.0)) + float(off.get("y", 0.0)) * step, 4)
+            tr["z"] = round(float(tr.get("z", 0.0)) + float(off.get("z", 0.0)) * step, 4)
+            xf["translation"] = tr
+            dup = SceneNodeModel(
+                scene_id=scene.id,
+                parent_id=src.parent_id,
+                name=str(params.get("newName") or f"{src.name} (Copy)"),
+                node_type=src.node_type,
+                transform=xf,
+                visible=True,
+                locked=False,
+                representation_id=src.representation_id,
+                asset_definition_id=src.asset_definition_id,
+                asset_version=src.asset_version,
+                geometry_type=src.geometry_type,
+                parametric_config=copy.deepcopy(src.parametric_config),
+                material_overrides=copy.deepcopy(src.material_overrides),
+                bounds=compute_transformed_world_bounds(src.bounds, xf) or copy.deepcopy(src.bounds),
+                sort_order=src.sort_order + 1 + idx,
+                metadata_json=copy.deepcopy(src.metadata_json or {}),
+            )
+            db.add(dup)
+            db.flush()
+            created_nodes_acc.append(dup)
+            selected_node_ids.append(dup.id)
         return True
 
     if op_type == "update_scene_properties":

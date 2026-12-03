@@ -6,6 +6,12 @@ from .asset_registry import (
     UserAssetFolderModel,
     UserFavoriteAssetModel,
 )
+from .collaboration import (
+    CameraViewModel,
+    ProjectCommentModel,
+    ProjectRenderModel,
+    ProjectShareModel,
+)
 from .operation import EditOperationModel
 from .project import ProjectMemberModel, ProjectModel, ProjectVersionModel
 from .reconstruction import (
@@ -22,11 +28,15 @@ __all__ = [
     "AIProposalModel",
     "AssetDefinitionModel",
     "AssetModel",
+    "CameraViewModel",
     "CaptureSetItemModel",
     "CaptureSetModel",
     "EditOperationModel",
+    "ProjectCommentModel",
     "ProjectMemberModel",
     "ProjectModel",
+    "ProjectRenderModel",
+    "ProjectShareModel",
     "ProjectVersionModel",
     "RecentAssetUsageModel",
     "ReconstructionJobModel",

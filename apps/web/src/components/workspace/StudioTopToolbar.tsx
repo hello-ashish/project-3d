@@ -7,6 +7,7 @@ import type { SceneNode } from "@stark/scene-schema";
 import {
   AlertTriangle,
   ArrowLeft,
+  Camera,
   CheckCircle2,
   Compass,
   Copy,
@@ -39,6 +40,7 @@ import {
   Save,
   Scissors,
   Search,
+  Share2,
   ShieldCheck,
   Sparkles,
   Square,
@@ -47,7 +49,14 @@ import {
 } from "lucide-react";
 
 import { UserAccountMenu } from "@/components/layout/UserAccountMenu";
-import { Divider, IconButton, Popover, SegmentedControl, useToast } from "@/components/ui";
+import {
+  Divider,
+  IconButton,
+  Popover,
+  SegmentedControl,
+  ThemeToggleButton,
+  useToast,
+} from "@/components/ui";
 import {
   downloadAuthenticatedFile,
   getReconstructionArtifactUrl,
@@ -76,6 +85,7 @@ const ADVANCED_TOOLS: ReadonlyArray<{
 }> = [
   { id: "orbit", label: "Orbit", icon: Orbit },
   { id: "pan", label: "Pan", icon: Hand },
+  { id: "push_pull", label: "Push/Pull Face (P)", icon: Layers },
   { id: "lasso", label: "Lasso Points", icon: Scissors },
   { id: "box", label: "Box Select", icon: Square },
   { id: "crop", label: "Crop Points", icon: Crop },
@@ -161,6 +171,9 @@ export function StudioTopToolbar({
     showAxes,
     showBoundingBoxes,
     showCameras,
+    showRuler,
+    workplaneEnabled,
+    workplaneElevation,
     showDimensionsOverlay,
     doubleClickFocusEnabled,
     showInteractionDiagnostics,
@@ -179,6 +192,9 @@ export function StudioTopToolbar({
     toggleAxes,
     toggleBoundingBoxes,
     toggleCameras,
+    toggleRuler,
+    setWorkplaneEnabled,
+    setWorkplaneElevation,
     toggleDimensionsOverlay,
     setDoubleClickFocusEnabled,
     setShowInteractionDiagnostics,
@@ -196,6 +212,8 @@ export function StudioTopToolbar({
     setRightTab,
     setCommandPaletteOpen,
     setImportModelModalOpen,
+    setShareModalOpen,
+    setPresentationModalOpen,
     setShortcutsHelpOpen,
   } = useWorkspaceStore();
 
@@ -455,6 +473,28 @@ export function StudioTopToolbar({
 
           <button
             type="button"
+            onClick={() => setPresentationModalOpen(true)}
+            title="Named Camera Views & Studio Render Capture"
+            aria-label="Views and Renders"
+            className="hidden h-7 items-center gap-1 rounded-starkSm border border-stark-border bg-stark-panel px-2 font-sans text-xs text-stark-text transition-colors hover:border-stark-accent hover:text-stark-accent lg:inline-flex"
+          >
+            <Camera className="h-3.5 w-3.5 text-stark-accent" />
+            <span className="hidden xl:inline">Views</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShareModalOpen(true)}
+            title="Collaborators, Read-Only Share Links & Embed"
+            aria-label="Share project"
+            className="hidden h-7 items-center gap-1 rounded-starkSm border border-stark-border bg-stark-panel px-2 font-sans text-xs text-stark-text transition-colors hover:border-stark-accent hover:text-stark-accent md:inline-flex"
+          >
+            <Share2 className="h-3.5 w-3.5 text-stark-accent" />
+            <span className="hidden xl:inline">Share</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setRightTab("ai");
               if (!rightPanelOpen) toggleRightPanel();
@@ -466,6 +506,8 @@ export function StudioTopToolbar({
             <Sparkles className="h-3.5 w-3.5 text-stark-accent" />
             <span>AI</span>
           </button>
+
+          <ThemeToggleButton className="h-7" />
 
           <IconButton
             size="sm"
@@ -776,6 +818,29 @@ export function StudioTopToolbar({
                           className="accent-stark-accent"
                         />
                       </label>
+                      <label className="flex cursor-pointer items-center justify-between px-1 text-xs text-stark-text">
+                        <span>3D Rulers</span>
+                        <input
+                          type="checkbox"
+                          checked={showRuler}
+                          onChange={toggleRuler}
+                          className="accent-stark-accent"
+                        />
+                      </label>
+                      <label className="flex cursor-pointer items-center justify-between px-1 text-xs text-stark-text">
+                        <span>Workplane (Y={workplaneElevation.toFixed(1)}m)</span>
+                        <input
+                          type="checkbox"
+                          checked={workplaneEnabled}
+                          onChange={(e) => {
+                            setWorkplaneEnabled(e.target.checked);
+                            if (selectedNode?.bounds?.max?.y !== undefined && e.target.checked) {
+                              setWorkplaneElevation(Number(selectedNode.bounds.max.y.toFixed(2)));
+                            }
+                          }}
+                          className="accent-stark-accent"
+                        />
+                      </label>
                     </>
                   )}
                 </div>
@@ -967,6 +1032,29 @@ export function StudioTopToolbar({
                     <Maximize2 className="h-3.5 w-3.5" />
                   )}
                   <span>{fullscreenMode ? "Exit Fullscreen" : "Fullscreen Canvas"}</span>
+                </button>
+                <Divider />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPresentationModalOpen(true);
+                    close();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-starkSm px-2 py-1.5 text-left text-stark-text hover:bg-stark-hover"
+                >
+                  <Camera className="h-3.5 w-3.5 text-stark-accent" />
+                  <span>Camera Views &amp; Renders</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShareModalOpen(true);
+                    close();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-starkSm px-2 py-1.5 text-left text-stark-text hover:bg-stark-hover"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-stark-accent" />
+                  <span>Share &amp; Collaborators</span>
                 </button>
               </div>
             )}

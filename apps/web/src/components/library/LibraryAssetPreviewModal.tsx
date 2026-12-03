@@ -32,6 +32,7 @@ import {
   useWorkspaceStore,
   type ModelLodLevel,
 } from "@/stores/workspace-store";
+import { useThemeStore } from "@/stores/theme-store";
 
 function PreviewLightingEnv() {
   const { gl, scene } = useThree();
@@ -111,6 +112,10 @@ export function LibraryAssetPreviewModal({
 }: {
   projectId: string;
 }) {
+  const theme = useThemeStore((s) => s.theme);
+  const previewBg = theme === "light" ? "#e8eef5" : "#070b12";
+  const previewGrid: [string, string] =
+    theme === "light" ? ["#94a3b8", "#cbd5e1"] : ["#1e293b", "#0f172a"];
   const {
     previewLibraryAssetId,
     setPreviewLibraryAssetId,
@@ -156,7 +161,7 @@ export function LibraryAssetPreviewModal({
     : null;
 
   const handleAddToScene = async () => {
-    if (!asset) return;
+    if (!asset || instantiateMutation.isPending) return;
     setSaveStatus("saving");
     try {
       const res = await instantiateMutation.mutateAsync({
@@ -238,19 +243,19 @@ export function LibraryAssetPreviewModal({
         ) : (
           <div className="grid gap-0 md:grid-cols-[1.25fr_1fr]">
             {/* Rotatable 3D Canvas Preview */}
-            <div className="relative h-80 border-b border-stark-border bg-[#070b12] md:border-b-0 md:border-r">
+            <div className="relative h-80 border-b border-stark-border bg-slate-100 dark:bg-[#070b12] md:border-b-0 md:border-r">
               {modelUrl && (
                 <Canvas
                   dpr={[1, 2]}
                   camera={{ fov: 40, near: 0.05, far: 120 }}
                   gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
                 >
-                  <color attach="background" args={["#070b12"]} />
+                  <color attach="background" args={[previewBg]} />
                   <PreviewLightingEnv />
                   <ambientLight intensity={lightLevel === "bright" ? 0.85 : lightLevel === "soft" ? 0.30 : 0.50} />
                   <directionalLight position={[4, 7, 5]} intensity={lightLevel === "bright" ? 1.85 : lightLevel === "soft" ? 0.75 : 1.25} />
                   <directionalLight position={[-4, 3, -4]} intensity={lightLevel === "bright" ? 0.8 : 0.45} />
-                  <gridHelper args={[6, 12, "#1e293b", "#0f172a"]} position={[0, -((dims.height ?? 1) * 0.5), 0]} />
+                  <gridHelper args={[6, 12, previewGrid[0], previewGrid[1]]} position={[0, -((dims.height ?? 1) * 0.5), 0]} />
                   <GlbPreviewMesh
                     modelUrl={modelUrl}
                     onError={(msg) => setPreviewError(msg)}
@@ -264,7 +269,7 @@ export function LibraryAssetPreviewModal({
                 </Canvas>
               )}
               {previewError && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/90 p-4 text-center font-mono text-xs text-rose-300">
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-stark-surface/95 p-4 text-center font-mono text-xs text-stark-fault">
                   <div>3D preview unavailable</div>
                   <div className="mt-1 text-[10px] text-stark-dim">{previewError}</div>
                 </div>
@@ -400,9 +405,14 @@ export function LibraryAssetPreviewModal({
                 {/* Variants Selector */}
                 {asset.variants.length > 0 && (
                   <div>
-                    <div className="mb-1.5 flex items-center gap-1 text-[10px] uppercase tracking-wider text-stark-muted">
-                      <Layers className="h-3 w-3 text-stark-accent" />
-                      <span>Available Variants</span>
+                    <div className="mb-1.5 flex items-center justify-between gap-1 text-[10px] uppercase tracking-wider text-stark-muted">
+                      <span className="flex items-center gap-1">
+                        <Layers className="h-3 w-3 text-stark-accent" />
+                        <span>Available Variants</span>
+                      </span>
+                      <span className="text-[9px] text-stark-dim">
+                        {selectedVariantId ? "Variant active" : "Default finish"}
+                      </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       <button

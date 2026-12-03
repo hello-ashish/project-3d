@@ -218,4 +218,46 @@ test("ground contact placement and XZ alignment snapping compute exact floor pos
   assert.equal(snapped.snappedTargetX, "Oak Chair");
   assert.equal(snapped.snappedTargetZ, "Oak Chair");
   assert.equal(snapped.guides.length, 2);
+
+  // Edge flush snap (1.0m wide object touching right edge of 1.0m wide Oak Chair at x=2.0 -> flush center = 3.0)
+  const flushSnap = computeAlignmentSnapXZ(
+    3.09,
+    0.0,
+    0.4,
+    otherNodes,
+    "dragging-node",
+    0.16,
+    { width: 1.0, depth: 1.0 }
+  );
+  assert.equal(flushSnap.x, 3.0);
+  assert.ok(flushSnap.guides.some((g) => g.kind === "edge"));
+
+  // Equal-spacing snap along X between two chairs ([-2..0] and [2..4] -> free gap = 2.0m for a 1.0m box at x=1.0 => 0.5m gaps)
+  const spacingPeers = [
+    makeNode({
+      id: "left-peer",
+      name: "Left Peer",
+      bounds: { min: { x: -2.0, y: 0, z: -0.5 }, max: { x: 0.0, y: 1, z: 0.5 } },
+      transform: { translation: { x: -1.0, y: 0.5, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 } },
+    }),
+    makeNode({
+      id: "right-peer",
+      name: "Right Peer",
+      bounds: { min: { x: 2.0, y: 0, z: -0.5 }, max: { x: 4.0, y: 1, z: 0.5 } },
+      transform: { translation: { x: 3.0, y: 0.5, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 } },
+    }),
+  ];
+  const eqSnap = computeAlignmentSnapXZ(
+    1.07,
+    0.8,
+    0.5,
+    spacingPeers,
+    "mid-box",
+    0.16,
+    { width: 1.0, depth: 1.0 }
+  );
+  assert.equal(eqSnap.x, 1.0);
+  const equalGuides = eqSnap.guides.filter((g) => g.kind === "equal");
+  assert.equal(equalGuides.length, 2);
+  assert.equal(equalGuides[0].label, "0.50m");
 });

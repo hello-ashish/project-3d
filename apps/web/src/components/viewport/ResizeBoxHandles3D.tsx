@@ -231,7 +231,7 @@ export function ResizeBoxHandles3D({
       })}
 
       {dragState && (
-        <Html position={[0, hy + 0.28, 0]} center>
+        <Html position={[0, hy + 0.28, 0]} center zIndexRange={[10, 0]}>
           <div className="pointer-events-none whitespace-nowrap border border-amber-400/70 bg-slate-950/95 px-2 py-0.5 font-mono text-[10px] text-amber-200 shadow">
             {dims.width.toFixed(2)} × {dims.height.toFixed(2)} × {dims.depth.toFixed(2)} m
           </div>

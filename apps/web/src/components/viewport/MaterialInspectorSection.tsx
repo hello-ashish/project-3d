@@ -4,19 +4,28 @@ import { useEffect, useMemo, useState } from "react";
 import type { SceneNode } from "@stark/scene-schema";
 import {
   AlertTriangle,
+  BookmarkPlus,
   Check,
+  Eye,
+  EyeOff,
+  Layers,
   Palette,
   Plus,
   RotateCcw,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 
 import { Badge, Button } from "@/components/ui";
-import type { MaterialOverrideValues } from "@/lib/api";
+import type {
+  CustomMaterialLayer,
+  MaterialOverrideValues,
+} from "@/lib/api";
 import {
   useApplyMaterialMutation,
   useProjectPalettesQuery,
   useUpdateProjectPalettesMutation,
+  useUploadCustomTextureMutation,
 } from "@/lib/queries";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
@@ -48,6 +57,7 @@ export function MaterialInspectorSection({
 }) {
   const {
     interactionMode,
+    setInteractionMode,
     selectedNodeIds,
     nodeMaterialMeta,
     setLeftPanelOpen,
@@ -60,6 +70,7 @@ export function MaterialInspectorSection({
   const applyMutation = useApplyMaterialMutation(projectId);
   const palettesQuery = useProjectPalettesQuery(projectId);
   const updatePalettesMutation = useUpdateProjectPalettesMutation(projectId);
+  const uploadTextureMutation = useUploadCustomTextureMutation();
 
   const meta = nodeMaterialMeta[node.id];
   const slots = meta?.slots ?? [];
@@ -72,6 +83,11 @@ export function MaterialInspectorSection({
   const [opacity, setOpacity] = useState<number>(1.0);
   const [emissiveHex, setEmissiveHex] = useState<string>("#000000");
   const [emissiveIntensity, setEmissiveIntensity] = useState<number>(0.0);
+  const [normalScale, setNormalScale] = useState<number>(1.0);
+  const [aoIntensity, setAoIntensity] = useState<number>(1.0);
+  const [doubleSided, setDoubleSided] = useState<boolean>(true);
+  const [customTextures, setCustomTextures] = useState<Record<string, string>>({});
+  const [textureUploadError, setTextureUploadError] = useState<string | null>(null);
   const [uvScaleX, setUvScaleX] = useState<number>(1.0);
   const [uvScaleY, setUvScaleY] = useState<number>(1.0);
   const [uvRotationDeg, setUvRotationDeg] = useState<number>(0);
@@ -81,6 +97,9 @@ export function MaterialInspectorSection({
     "repeat"
   );
   const [newPaletteName, setNewPaletteName] = useState<string>("");
+  const [newCustomMatName, setNewCustomMatName] = useState<string>("");
+  const [layers, setLayers] = useState<CustomMaterialLayer[]>([]);
+  const [layersOpen, setLayersOpen] = useState<boolean>(false);
   const [savedFlash, setSavedFlash] = useState<boolean>(false);
 
   const resolvedOverride = useMemo(() => {
@@ -111,6 +130,15 @@ export function MaterialInspectorSection({
     setEmissiveIntensity(
       typeof ov?.emissiveIntensity === "number" ? ov.emissiveIntensity : 0.0
     );
+    setNormalScale(typeof ov?.normalScale === "number" ? ov.normalScale : 1.0);
+    setAoIntensity(typeof ov?.aoIntensity === "number" ? ov.aoIntensity : 1.0);
+    setDoubleSided(ov?.doubleSided === false ? false : true);
+    setCustomTextures(
+      ov?.customTextures && typeof ov.customTextures === "object"
+        ? { ...ov.customTextures }
+        : {}
+    );
+    setTextureUploadError(null);
     const sc = Array.isArray(ov?.uvScale) ? ov.uvScale : [1, 1];
     setUvScaleX(Number(sc[0] ?? 1));
     setUvScaleY(Number(sc[1] ?? sc[0] ?? 1));
@@ -125,6 +153,7 @@ export function MaterialInspectorSection({
         ? ov.wrapMode
         : "repeat"
     );
+    setLayers(Array.isArray(ov?.layers) ? ov.layers : []);
   }, [node.id, slotName, resolvedOverride]);
 
   const targetNodeIds =
@@ -148,10 +177,15 @@ export function MaterialInspectorSection({
           opacity,
           emissiveHex,
           emissiveIntensity,
+          normalScale,
+          aoIntensity,
+          doubleSided,
+          customTextures,
           uvScale: [uvScaleX, uvScaleY],
           uvRotationDeg,
           uvOffset: [uvOffsetX, uvOffsetY],
           wrapMode,
+          layers,
           ...patch,
         },
       });
@@ -209,6 +243,39 @@ export function MaterialInspectorSection({
     setNewPaletteName("");
   };
 
+  const handleSaveCustomMaterial = async () => {
+    const nm = newCustomMatName.trim();
+    if (!nm) return;
+    const existing = palettesQuery.data?.customMaterials ?? [];
+    await updatePalettesMutation.mutateAsync({
+      customMaterials: [
+        {
+          id: `cmat-${Date.now()}`,
+          name: nm,
+          baseColorHex,
+          roughness,
+          metallic,
+          opacity,
+          emissiveHex,
+          emissiveIntensity,
+          normalScale,
+          aoIntensity,
+          doubleSided,
+          materialId: resolvedOverride?.materialId ?? null,
+          useTextures: resolvedOverride?.useTextures ?? true,
+          uvScale: [uvScaleX, uvScaleY],
+          uvRotationDeg,
+          customTextures,
+          layers,
+        },
+        ...existing,
+      ].slice(0, 32),
+    });
+    setNewCustomMatName("");
+    setSavedFlash(true);
+    setTimeout(() => setSavedFlash(false), 1000);
+  };
+
   const customColors = palettesQuery.data?.customColors ?? [];
   const palettes = palettesQuery.data?.palettes ?? [];
 
@@ -217,16 +284,56 @@ export function MaterialInspectorSection({
       <div className="flex items-center justify-between text-[10px] uppercase tracking-widest text-stark-dim">
         <span className="flex items-center gap-1.5">
           <Palette className="h-3 w-3 text-stark-accent" />
-          <span>Material &amp; Appearance</span>
+          <span>Material &amp; PBR Editor</span>
         </span>
-        {resolvedOverride?.materialName ? (
-          <Badge tone="neutral">{resolvedOverride.materialName}</Badge>
-        ) : (
-          <span className="text-[9px] text-stark-muted">Default</span>
-        )}
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() =>
+              setInteractionMode(
+                interactionMode === "advanced" ? "simple" : "advanced"
+              )
+            }
+            className="border border-stark-border bg-stark-surface px-1.5 py-0.5 text-[9px] text-stark-accent hover:border-stark-accent"
+          >
+            {interactionMode === "advanced" ? "Advanced PBR" : "Basic"}
+          </button>
+          {resolvedOverride?.materialName ? (
+            <Badge tone="neutral">{resolvedOverride.materialName}</Badge>
+          ) : (
+            <span className="text-[9px] text-stark-muted">Default</span>
+          )}
+        </div>
       </div>
 
       <div className="space-y-2.5 border border-stark-border bg-stark-panel p-2.5">
+        {/* Live PBR Surface Preview Sphere */}
+        <div className="flex items-center gap-2.5 border border-stark-border bg-stark-canvas/80 p-2">
+          <div
+            aria-label="Live PBR material preview swatch"
+            className="h-10 w-10 shrink-0 rounded-full border border-stark-borderStrong shadow-inner"
+            style={{
+              opacity,
+              background: `radial-gradient(circle at 30% 28%, rgba(255,255,255,${Math.max(
+                0.15,
+                (1 - roughness) * (0.45 + metallic * 0.45)
+              ).toFixed(2)}), ${baseColorHex} 58%, #020617 98%)`,
+              boxShadow:
+                emissiveIntensity > 0
+                  ? `0 0 ${Math.min(16, Math.round(emissiveIntensity * 6))}px ${emissiveHex}`
+                  : undefined,
+            }}
+          />
+          <div className="min-w-0 flex-1 text-[10px]">
+            <div className="truncate font-semibold text-stark-text">
+              {resolvedOverride?.materialName || "Custom PBR Surface"}
+            </div>
+            <div className="text-[9px] text-stark-dim">
+              R:{roughness.toFixed(2)} · M:{metallic.toFixed(2)} · Opacity:
+              {Math.round(opacity * 100)}%
+            </div>
+          </div>
+        </div>
         {/* UV Coordinate Warning when missing TEXCOORD_0 */}
         {!hasUvs && (
           <div className="flex items-start gap-1.5 border border-stark-warn/60 bg-stark-warn/10 p-1.5 text-[10px] text-stark-warn">
@@ -395,16 +502,32 @@ export function MaterialInspectorSection({
                     max: 1.0,
                     step: 0.02,
                   },
-                  {
-                    label: "Emissive",
-                    value: emissiveIntensity,
-                    setter: setEmissiveIntensity,
-                    min: 0.0,
-                    max: 3.0,
-                    step: 0.05,
-                  },
-                ]
-              : []),
+                    {
+                      label: "Emissive",
+                      value: emissiveIntensity,
+                      setter: setEmissiveIntensity,
+                      min: 0.0,
+                      max: 3.0,
+                      step: 0.05,
+                    },
+                    {
+                      label: "Normal",
+                      value: normalScale,
+                      setter: setNormalScale,
+                      min: 0.0,
+                      max: 4.0,
+                      step: 0.1,
+                    },
+                    {
+                      label: "AO Strength",
+                      value: aoIntensity,
+                      setter: setAoIntensity,
+                      min: 0.0,
+                      max: 2.0,
+                      step: 0.05,
+                    },
+                  ]
+                : []),
           ].map((ctrl) => (
             <div key={ctrl.label} className="grid grid-cols-[66px_1fr_48px] items-center gap-1.5">
               <span className="text-[10px] text-stark-muted">{ctrl.label}</span>
@@ -430,6 +553,101 @@ export function MaterialInspectorSection({
               />
             </div>
           ))}
+
+          {interactionMode === "advanced" && (
+            <div className="space-y-1.5 border-t border-stark-border pt-1.5">
+              <label className="flex items-center justify-between text-[10px] text-stark-muted">
+                <span>Double-Sided Surface</span>
+                <input
+                  type="checkbox"
+                  checked={doubleSided}
+                  disabled={node.locked}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setDoubleSided(checked);
+                    void commitOverrides({ doubleSided: checked });
+                  }}
+                  className="accent-stark-accent"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <div className="text-[9px] uppercase tracking-wider text-stark-dim">
+                  Custom PBR Texture Maps (PNG / JPG / WebP)
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {(["albedo", "normal", "roughness", "ao"] as const).map(
+                    (channel) => {
+                      const activeUrl = customTextures[channel];
+                      return (
+                        <div
+                          key={channel}
+                          className="flex items-center justify-between gap-1 border border-stark-border bg-stark-canvas px-1.5 py-1 text-[9px]"
+                        >
+                          <label className="cursor-pointer truncate text-stark-text hover:text-stark-accent">
+                            <span className="uppercase">{channel}</span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              className="sr-only"
+                              disabled={node.locked || uploadTextureMutation.isPending}
+                              onChange={async (e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = "";
+                                if (!f) return;
+                                setTextureUploadError(null);
+                                try {
+                                  const uploaded =
+                                    await uploadTextureMutation.mutateAsync(f);
+                                  const nextMap = {
+                                    ...customTextures,
+                                    [channel]: uploaded.url,
+                                  };
+                                  setCustomTextures(nextMap);
+                                  await commitOverrides({
+                                    customTextures: nextMap,
+                                    useTextures: true,
+                                  });
+                                } catch (err) {
+                                  setTextureUploadError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : "Invalid texture image file"
+                                  );
+                                }
+                              }}
+                            />
+                          </label>
+                          {activeUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextMap = { ...customTextures };
+                                delete nextMap[channel];
+                                setCustomTextures(nextMap);
+                                void commitOverrides({ customTextures: nextMap });
+                              }}
+                              title={`Clear ${channel} texture`}
+                              className="text-stark-accent hover:text-rose-400"
+                            >
+                              ×
+                            </button>
+                          ) : (
+                            <span className="text-[8px] text-stark-dim">Upload</span>
+                          )}
+                        </div>
+                      );
+                    }
+                  )}
+                </div>
+                {textureUploadError && (
+                  <div className="border border-rose-500/40 bg-rose-950/30 px-2 py-1 text-[9px] text-rose-300">
+                    {textureUploadError}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {interactionMode === "advanced" && emissiveIntensity > 0 && (
             <div className="flex items-center justify-between gap-2 pt-0.5">
@@ -547,6 +765,153 @@ export function MaterialInspectorSection({
         </div>
         )}
 
+        {/* Layered Material Workflow */}
+        <div className="space-y-1.5 border-t border-stark-border pt-2">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setLayersOpen((v) => !v)}
+              className="flex items-center gap-1.5 text-[10px] font-medium text-stark-muted hover:text-stark-text"
+            >
+              <Layers className="h-3 w-3 text-stark-accent" />
+              <span>Material Layers ({layers.length})</span>
+            </button>
+            <button
+              type="button"
+              disabled={node.locked}
+              onClick={() => {
+                const next: CustomMaterialLayer[] = [
+                  ...layers,
+                  {
+                    id: `layer-${Date.now()}`,
+                    name: layers.length === 0 ? "Clearcoat / Tint" : `Layer ${layers.length + 1}`,
+                    enabled: true,
+                    blendWeight: 0.35,
+                    colorHex: "#38bdf8",
+                    roughness: 0.15,
+                    metallic: 0.1,
+                    opacity: null,
+                  },
+                ];
+                setLayers(next);
+                setLayersOpen(true);
+                void commitOverrides({ layers: next });
+              }}
+              className="inline-flex items-center gap-0.5 rounded border border-stark-border bg-stark-surface px-1.5 py-0.5 text-[9px] text-stark-accent hover:border-stark-accent disabled:opacity-40"
+            >
+              <Plus className="h-2.5 w-2.5" />
+              <span>Add Layer</span>
+            </button>
+          </div>
+          {layersOpen && layers.length > 0 && (
+            <div className="space-y-1.5">
+              {layers.map((layer, idx) => (
+                <div
+                  key={layer.id}
+                  className="space-y-1 rounded border border-stark-border bg-stark-canvas/70 p-1.5 text-[10px]"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = layers.map((l, i) =>
+                          i === idx ? { ...l, enabled: !l.enabled } : l
+                        );
+                        setLayers(next);
+                        void commitOverrides({ layers: next });
+                      }}
+                      title={layer.enabled ? "Disable layer" : "Enable layer"}
+                      className="text-stark-muted hover:text-stark-text"
+                    >
+                      {layer.enabled ? (
+                        <Eye className="h-3 w-3 text-stark-ok" />
+                      ) : (
+                        <EyeOff className="h-3 w-3" />
+                      )}
+                    </button>
+                    <input
+                      type="text"
+                      value={layer.name}
+                      disabled={node.locked}
+                      onChange={(e) =>
+                        setLayers(
+                          layers.map((l, i) =>
+                            i === idx ? { ...l, name: e.target.value } : l
+                          )
+                        )
+                      }
+                      className="min-w-0 flex-1 bg-transparent text-[10px] font-medium text-stark-text focus:outline-none"
+                    />
+                    <input
+                      type="color"
+                      value={layer.colorHex ?? baseColorHex}
+                      disabled={node.locked}
+                      onChange={(e) => {
+                        const next = layers.map((l, i) =>
+                          i === idx ? { ...l, colorHex: e.target.value } : l
+                        );
+                        setLayers(next);
+                      }}
+                      className="h-4 w-5 cursor-pointer border border-stark-border bg-transparent"
+                    />
+                    <button
+                      type="button"
+                      disabled={node.locked}
+                      onClick={() => {
+                        const next = layers.filter((_, i) => i !== idx);
+                        setLayers(next);
+                        void commitOverrides({ layers: next });
+                      }}
+                      className="text-stark-dim hover:text-stark-fault"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 text-[9px] text-stark-dim">
+                    <span>Blend</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={layer.blendWeight}
+                      onChange={(e) =>
+                        setLayers(
+                          layers.map((l, i) =>
+                            i === idx
+                              ? { ...l, blendWeight: Number(e.target.value) }
+                              : l
+                          )
+                        )
+                      }
+                      className="stark-range-slider flex-1"
+                    />
+                    <span>{Math.round(layer.blendWeight * 100)}%</span>
+                    <span>R:{Number(layer.roughness ?? roughness).toFixed(2)}</span>
+                    <input
+                      type="range"
+                      min={0.02}
+                      max={1}
+                      step={0.02}
+                      value={layer.roughness ?? roughness}
+                      onChange={(e) =>
+                        setLayers(
+                          layers.map((l, i) =>
+                            i === idx
+                              ? { ...l, roughness: Number(e.target.value) }
+                              : l
+                          )
+                        )
+                      }
+                      className="stark-range-slider w-16"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         <Button
           type="button"
           size="sm"
@@ -636,6 +1001,27 @@ export function MaterialInspectorSection({
               className="px-2 py-0.5 text-[9px]"
             >
               Save
+            </Button>
+          </div>
+
+          <div className="flex gap-1 pt-1">
+            <input
+              type="text"
+              value={newCustomMatName}
+              onChange={(e) => setNewCustomMatName(e.target.value)}
+              placeholder="Save custom material preset..."
+              className="flex-1 border border-stark-border bg-stark-canvas px-1.5 py-0.5 text-[10px] text-stark-text focus:border-stark-accent focus:outline-none"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={!newCustomMatName.trim() || updatePalettesMutation.isPending}
+              onClick={() => void handleSaveCustomMaterial()}
+              className="px-2 py-0.5 text-[9px]"
+            >
+              <BookmarkPlus className="h-3 w-3" />
+              <span>Save PBR</span>
             </Button>
           </div>
         </div>

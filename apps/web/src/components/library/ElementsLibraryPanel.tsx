@@ -7,12 +7,15 @@ import {
   Crosshair,
   Eye,
   Heart,
+  MoreHorizontal,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   X,
 } from "lucide-react";
 
+import { Popover } from "@/components/ui";
 import {
   getLibraryAssetModelUrl,
   getLibraryAssetThumbnailUrl,
@@ -22,13 +25,19 @@ import {
   useInstantiateLibraryAssetMutation,
   useLibraryAssetsQuery,
   useLibraryCategoriesQuery,
+  useReplaceAllComponentInstancesMutation,
+  useReplaceNodeAssetMutation,
   useToggleLibraryFavoriteMutation,
 } from "@/lib/queries";
+import { inferDefaultPlacementMode } from "@/components/viewport/manipulation-math";
 import { ModelThumbnail3D } from "./ModelThumbnail3D";
-import { useWorkspaceStore } from "@/stores/workspace-store";
+import {
+  useWorkspaceStore,
+  type LibraryQuickFilter,
+  type LibrarySortOption,
+} from "@/stores/workspace-store";
 
-type QuickFilter = "all" | "favorites" | "recent" | "popular" | "new";
-type SortOption = "popular" | "name_asc" | "name_desc" | "newest";
+export { inferDefaultPlacementMode };
 
 export function ElementsLibraryPanel({
   projectId,
@@ -37,23 +46,35 @@ export function ElementsLibraryPanel({
 }) {
   const {
     pendingPlacementAsset,
+    replaceTargetNodeId,
+    replaceTargetScope,
+    replaceSourceAssetDefId,
+    selectedNodeId,
     modelLodLevel,
+    librarySearchState,
     setModelLodLevel,
     setPendingPlacementAsset,
+    setReplaceTargetNodeId,
     setPreviewLibraryAssetId,
     setImportModelModalOpen,
     setSelectedNodeId,
     setCenterTab,
+    setLibrarySearchState,
+    resetLibrarySearchState,
     setSaveStatus,
   } = useWorkspaceStore();
 
-  const [searchText, setSearchText] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState<string>("all");
-  const [selectedSubcategory, setSelectedSubcategory] = useState<string>("all");
-  const [assetTypeFilter, setAssetTypeFilter] = useState<string>("all");
-  const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
-  const [sortOption, setSortOption] = useState<SortOption>("popular");
-  const [page, setPage] = useState(1);
+  const {
+    q: searchText,
+    category: selectedCategory,
+    subcategory: selectedSubcategory,
+    assetType: assetTypeFilter,
+    license: licenseFilter,
+    format: formatFilter,
+    quickFilter,
+    sort: sortOption,
+    page,
+  } = librarySearchState;
 
   const categoriesQuery = useLibraryCategoriesQuery();
   const categories = categoriesQuery.data?.categories ?? [];
@@ -61,7 +82,7 @@ export function ElementsLibraryPanel({
   const activeCategoryObj = categories.find((c) => c.id === selectedCategory);
   const subcategories = activeCategoryObj?.subcategories ?? [];
 
-  const effectiveSort: SortOption =
+  const effectiveSort: LibrarySortOption =
     quickFilter === "new" && sortOption === "popular" ? "newest" : sortOption;
 
   const assetsQuery = useLibraryAssetsQuery({
@@ -69,6 +90,8 @@ export function ElementsLibraryPanel({
     category: selectedCategory,
     subcategory: selectedSubcategory,
     assetType: assetTypeFilter,
+    license: licenseFilter,
+    format: formatFilter,
     filter: quickFilter,
     projectId,
     sort: effectiveSort,
@@ -78,6 +101,8 @@ export function ElementsLibraryPanel({
 
   const toggleFavMutation = useToggleLibraryFavoriteMutation();
   const instantiateMutation = useInstantiateLibraryAssetMutation(projectId);
+  const replaceAssetMutation = useReplaceNodeAssetMutation(projectId);
+  const replaceAllMutation = useReplaceAllComponentInstancesMutation(projectId);
 
   const items = assetsQuery.data?.items ?? [];
   const interactionMode = useWorkspaceStore((s) => s.interactionMode);
@@ -88,9 +113,11 @@ export function ElementsLibraryPanel({
   const totalPages = assetsQuery.data?.totalPages ?? 1;
 
   const handleCategoryChange = (catId: string) => {
-    setSelectedCategory(catId);
-    setSelectedSubcategory("all");
-    setPage(1);
+    setLibrarySearchState({
+      category: catId,
+      subcategory: "all",
+      page: 1,
+    });
   };
 
   const toPlacementPayload = (item: LibraryAssetItem) => ({
@@ -103,11 +130,41 @@ export function ElementsLibraryPanel({
       height: Number(item.defaultDimensions.height ?? 1.0),
       depth: Number(item.defaultDimensions.depth ?? 1.0),
     },
+    defaultPlacementMode: inferDefaultPlacementMode(item),
+    rotationOffsetDeg: 0,
   });
 
   const handleQuickAdd = async (item: LibraryAssetItem) => {
+    if (
+      instantiateMutation.isPending ||
+      replaceAssetMutation.isPending ||
+      replaceAllMutation.isPending
+    ) {
+      return;
+    }
     setSaveStatus("saving");
     try {
+      if (replaceTargetNodeId) {
+        if (replaceTargetScope === "all" && replaceSourceAssetDefId) {
+          await replaceAllMutation.mutateAsync({
+            sourceAssetDefinitionId: replaceSourceAssetDefId,
+            targetLibraryAssetId: item.id,
+            preserveMaterials: true,
+          });
+        } else {
+          await replaceAssetMutation.mutateAsync({
+            nodeId: replaceTargetNodeId,
+            input: {
+              libraryAssetId: item.id,
+              preserveName: false,
+              preserveMaterials: true,
+            },
+          });
+        }
+        setCenterTab("viewport");
+        setSaveStatus("saved");
+        return;
+      }
       const res = await instantiateMutation.mutateAsync({
         assetId: item.id,
         lod: modelLodLevel,
@@ -118,13 +175,29 @@ export function ElementsLibraryPanel({
     } catch (err) {
       setSaveStatus(
         "save_failed",
-        err instanceof Error ? err.message : "Failed to add 3D element"
+        err instanceof Error ? err.message : "Failed to apply 3D element"
       );
     }
   };
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2 font-sans text-xs">
+      {replaceTargetNodeId && (
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-starkSm border border-stark-accent bg-stark-accentMuted/40 px-2.5 py-1.5 text-[11px]">
+          <span className="font-medium text-stark-accent">
+            {replaceTargetScope === "all"
+              ? "Pick an element to replace ALL compatible instances"
+              : "Pick an element to replace the selected object"}
+          </span>
+          <button
+            type="button"
+            onClick={() => setReplaceTargetNodeId(null)}
+            className="rounded border border-stark-border bg-stark-panel px-1.5 py-0.5 text-[10px] text-stark-text hover:border-stark-accent"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
       {/* Quick Actions Bar: Catalog vs My Assets vs Import */}
       <div className="flex shrink-0 items-center gap-1 border-b border-stark-border pb-2">
         <button
@@ -158,8 +231,7 @@ export function ElementsLibraryPanel({
           type="text"
           value={searchText}
           onChange={(e) => {
-            setSearchText(e.target.value);
-            setPage(1);
+            setLibrarySearchState({ q: e.target.value, page: 1 });
           }}
           placeholder="Search 3D elements (sofa, chair, wall, door...)"
           aria-label="Search 3D elements"
@@ -169,8 +241,7 @@ export function ElementsLibraryPanel({
           <button
             type="button"
             onClick={() => {
-              setSearchText("");
-              setPage(1);
+              setLibrarySearchState({ q: "", page: 1 });
             }}
             aria-label="Clear library search"
             className="absolute right-2 top-1/2 -translate-y-1/2 text-stark-dim hover:text-stark-text"
@@ -180,7 +251,7 @@ export function ElementsLibraryPanel({
         )}
       </div>
 
-      {/* Quick Filter Tabs (All / Favorites / Recent / Popular / New) */}
+      {/* Quick Filter Tabs (All / Favorites / Recent / Popular / New / Uploads) */}
       <div className="flex shrink-0 items-center gap-1 overflow-x-auto pb-0.5">
         {(
           [
@@ -189,14 +260,14 @@ export function ElementsLibraryPanel({
             { id: "recent", label: "Recent" },
             { id: "popular", label: "Popular" },
             { id: "new", label: "New" },
-          ] as Array<{ id: QuickFilter; label: string }>
+            { id: "user_uploads", label: "Uploads" },
+          ] as Array<{ id: LibraryQuickFilter; label: string }>
         ).map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => {
-              setQuickFilter(tab.id);
-              setPage(1);
+              setLibrarySearchState({ quickFilter: tab.id, page: 1 });
             }}
             className={`shrink-0 rounded-starkSm border px-2 py-0.5 text-[10px] font-medium transition-colors ${quickFilter === tab.id
               ? "border-stark-accent bg-stark-accentMuted text-stark-accent"
@@ -241,8 +312,7 @@ export function ElementsLibraryPanel({
             <button
               type="button"
               onClick={() => {
-                setSelectedSubcategory("all");
-                setPage(1);
+                setLibrarySearchState({ subcategory: "all", page: 1 });
               }}
               className={`shrink-0 rounded-starkSm border px-1.5 py-0.5 text-[9px] uppercase ${selectedSubcategory === "all"
                 ? "border-cyan-500/60 bg-cyan-500/10 text-cyan-300"
@@ -256,8 +326,7 @@ export function ElementsLibraryPanel({
                 key={sub.id}
                 type="button"
                 onClick={() => {
-                  setSelectedSubcategory(sub.id);
-                  setPage(1);
+                  setLibrarySearchState({ subcategory: sub.id, page: 1 });
                 }}
                 className={`shrink-0 rounded-starkSm border px-1.5 py-0.5 text-[9px] ${selectedSubcategory === sub.id
                   ? "border-cyan-500/60 bg-cyan-500/10 text-cyan-300"
@@ -295,8 +364,7 @@ export function ElementsLibraryPanel({
                   aria-label="Filter by object type"
                   value={assetTypeFilter}
                   onChange={(e) => {
-                    setAssetTypeFilter(e.target.value);
-                    setPage(1);
+                    setLibrarySearchState({ assetType: e.target.value, page: 1 });
                   }}
                   className="border border-stark-border bg-stark-panel px-1.5 py-1 text-[10px] text-stark-text focus:border-stark-accent focus:outline-none"
                 >
@@ -312,15 +380,52 @@ export function ElementsLibraryPanel({
                   aria-label="Sort library assets"
                   value={sortOption}
                   onChange={(e) => {
-                    setSortOption(e.target.value as SortOption);
-                    setPage(1);
+                    setLibrarySearchState({
+                      sort: e.target.value as LibrarySortOption,
+                      page: 1,
+                    });
                   }}
                   className="border border-stark-border bg-stark-panel px-1.5 py-1 text-[10px] text-stark-text focus:border-stark-accent focus:outline-none"
                 >
                   <option value="popular">Sort: Popular</option>
+                  <option value="most_used">Sort: Most Used</option>
+                  <option value="recently_used">Sort: Recently Used</option>
+                  <option value="favorites">Sort: Favorites</option>
                   <option value="name_asc">Name: A → Z</option>
                   <option value="name_desc">Name: Z → A</option>
                   <option value="newest">Sort: Newest</option>
+                </select>
+              </div>
+
+              {/* License & Format Filters */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  aria-label="Filter by license"
+                  value={licenseFilter}
+                  onChange={(e) => {
+                    setLibrarySearchState({ license: e.target.value, page: 1 });
+                  }}
+                  className="border border-stark-border bg-stark-panel px-1.5 py-1 text-[10px] text-stark-text focus:border-stark-accent focus:outline-none"
+                >
+                  <option value="all">License: All</option>
+                  <option value="free">Free / Commercial</option>
+                  <option value="user_owned">My Owned Assets</option>
+                </select>
+
+                <select
+                  aria-label="Filter by model format"
+                  value={formatFilter}
+                  onChange={(e) => {
+                    setLibrarySearchState({ format: e.target.value, page: 1 });
+                  }}
+                  className="border border-stark-border bg-stark-panel px-1.5 py-1 text-[10px] text-stark-text focus:border-stark-accent focus:outline-none"
+                >
+                  <option value="all">Format: All</option>
+                  <option value="glb">GLB</option>
+                  <option value="gltf">glTF</option>
+                  <option value="obj">OBJ</option>
+                  <option value="stl">STL</option>
+                  <option value="ply">PLY</option>
                 </select>
               </div>
 
@@ -351,17 +456,15 @@ export function ElementsLibraryPanel({
             <span>
               {assetsQuery.isLoading ? "Loading..." : `${total} elements`}
             </span>
-            {selectedCategory !== "all" || searchText || quickFilter !== "all" || assetTypeFilter !== "all" ? (
+            {selectedCategory !== "all" ||
+            searchText ||
+            quickFilter !== "all" ||
+            assetTypeFilter !== "all" ||
+            licenseFilter !== "all" ||
+            formatFilter !== "all" ? (
               <button
                 type="button"
-                onClick={() => {
-                  setSearchText("");
-                  setSelectedCategory("all");
-                  setSelectedSubcategory("all");
-                  setAssetTypeFilter("all");
-                  setQuickFilter("all");
-                  setPage(1);
-                }}
+                onClick={resetLibrarySearchState}
                 className="text-stark-accent hover:underline"
               >
                 Reset
@@ -394,10 +497,10 @@ export function ElementsLibraryPanel({
                     key={idx}
                     className="flex flex-col overflow-hidden rounded-starkMd border border-stark-border bg-stark-panel"
                   >
-                    <div className="aspect-[4/3] min-h-[100px] w-full animate-pulse bg-slate-800/70" />
+                    <div className="aspect-[4/3] min-h-[100px] w-full animate-pulse bg-stark-elevated" />
                     <div className="space-y-1.5 p-2">
-                      <div className="h-3 w-3/4 animate-pulse rounded bg-slate-800" />
-                      <div className="h-2.5 w-1/2 animate-pulse rounded bg-slate-800/70" />
+                      <div className="h-3 w-3/4 animate-pulse rounded bg-stark-elevated" />
+                      <div className="h-2.5 w-1/2 animate-pulse rounded bg-stark-elevated/70" />
                     </div>
                   </div>
                 ))}
@@ -436,7 +539,7 @@ export function ElementsLibraryPanel({
                         }`}
                     >
                       {/* Thumbnail */}
-                      <div className="relative aspect-[4/3] min-h-[100px] w-full shrink-0 overflow-hidden border-b border-stark-border bg-[#090f1a]">
+                      <div className="relative aspect-[4/3] min-h-[100px] w-full shrink-0 overflow-hidden border-b border-stark-border bg-slate-100 dark:bg-[#090f1a]">
                         <button
                           type="button"
                           onClick={() => setPreviewLibraryAssetId(item.id)}
@@ -474,7 +577,7 @@ export function ElementsLibraryPanel({
                           />
                         </button>
 
-                        <span className="pointer-events-none absolute bottom-1.5 left-1.5 z-20 rounded bg-slate-950/80 px-1.5 py-0.5 text-[9px] font-medium text-cyan-200 opacity-0 transition-opacity group-hover:opacity-100">
+                        <span className="pointer-events-none absolute bottom-1.5 left-1.5 z-20 rounded border border-stark-border bg-stark-surface/90 px-1.5 py-0.5 text-[9px] font-medium text-stark-accent opacity-0 transition-opacity group-hover:opacity-100">
                           Preview 3D
                         </span>
                       </div>
@@ -500,11 +603,20 @@ export function ElementsLibraryPanel({
                           <button
                             type="button"
                             onClick={() => void handleQuickAdd(item)}
-                            disabled={instantiateMutation.isPending}
-                            className="flex min-w-0 flex-1 items-center justify-center gap-1 rounded-starkSm border border-stark-accent/60 bg-stark-accentMuted/40 px-1.5 py-1 text-[11px] font-medium text-stark-accent transition-colors hover:bg-stark-accent hover:text-slate-950 disabled:opacity-50"
+                            disabled={instantiateMutation.isPending || replaceAssetMutation.isPending}
+                            className="flex min-w-0 flex-1 items-center justify-center gap-1 rounded-starkSm border border-stark-accent/60 bg-stark-accentMuted/40 px-1.5 py-1 text-[11px] font-medium text-stark-accent transition-colors hover:bg-stark-accent hover:text-white dark:hover:text-slate-950 disabled:opacity-50"
                           >
-                            <Plus className="h-3 w-3 shrink-0" />
-                            <span>Add</span>
+                            {replaceTargetNodeId ? (
+                              <>
+                                <RefreshCw className="h-3 w-3 shrink-0" />
+                                <span>Replace</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="h-3 w-3 shrink-0" />
+                                <span>Add</span>
+                              </>
+                            )}
                           </button>
                           <button
                             type="button"
@@ -530,6 +642,102 @@ export function ElementsLibraryPanel({
                           >
                             <Eye className="h-3 w-3" />
                           </button>
+                          <Popover
+                            align="right"
+                            trigger={({ toggle }) => (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggle();
+                                }}
+                                title={`More actions for ${item.name}`}
+                                aria-label={`More actions for ${item.name}`}
+                                className="shrink-0 rounded-starkSm border border-stark-border bg-stark-surface p-1 text-stark-muted transition-colors hover:border-stark-accent hover:text-stark-accent"
+                              >
+                                <MoreHorizontal className="h-3 w-3" />
+                              </button>
+                            )}
+                          >
+                            {(close) => (
+                              <div className="w-40 space-y-0.5 p-1 font-sans text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    close();
+                                    void handleQuickAdd(item);
+                                  }}
+                                  className="flex w-full items-center gap-1.5 rounded-starkSm px-2 py-1 text-left text-stark-text hover:bg-stark-hover"
+                                >
+                                  <Plus className="h-3 w-3 text-stark-accent" />
+                                  <span>Add to Scene</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    close();
+                                    setCenterTab("viewport");
+                                    setPendingPlacementAsset(placementInfo);
+                                  }}
+                                  className="flex w-full items-center gap-1.5 rounded-starkSm px-2 py-1 text-left text-stark-text hover:bg-stark-hover"
+                                >
+                                  <Crosshair className="h-3 w-3 text-stark-accent" />
+                                  <span>Click to Place</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    close();
+                                    setPreviewLibraryAssetId(item.id);
+                                  }}
+                                  className="flex w-full items-center gap-1.5 rounded-starkSm px-2 py-1 text-left text-stark-text hover:bg-stark-hover"
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  <span>3D Preview</span>
+                                </button>
+                                {selectedNodeId && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      close();
+                                      setSaveStatus("saving");
+                                      try {
+                                        await replaceAssetMutation.mutateAsync({
+                                          nodeId: selectedNodeId,
+                                          input: {
+                                            libraryAssetId: item.id,
+                                            preserveName: false,
+                                            preserveMaterials: true,
+                                          },
+                                        });
+                                        setSaveStatus("saved");
+                                      } catch {
+                                        setSaveStatus("save_failed", "Replace failed");
+                                      }
+                                    }}
+                                    className="flex w-full items-center gap-1.5 rounded-starkSm px-2 py-1 text-left text-stark-accent hover:bg-stark-hover"
+                                  >
+                                    <RefreshCw className="h-3 w-3" />
+                                    <span>Replace Selected</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    close();
+                                    void toggleFavMutation.mutate({
+                                      assetId: item.id,
+                                      isFavorite: item.isFavorite,
+                                    });
+                                  }}
+                                  className="flex w-full items-center gap-1.5 rounded-starkSm px-2 py-1 text-left text-stark-text hover:bg-stark-hover"
+                                >
+                                  <Heart className={`h-3 w-3 ${item.isFavorite ? "fill-rose-400 text-rose-400" : ""}`} />
+                                  <span>{item.isFavorite ? "Remove Favorite" : "Add to Favorites"}</span>
+                                </button>
+                              </div>
+                            )}
+                          </Popover>
                         </div>
                       </div>
                     </div>
@@ -545,7 +753,7 @@ export function ElementsLibraryPanel({
               <button
                 type="button"
                 disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                onClick={() => setLibrarySearchState({ page: Math.max(1, page - 1) })}
                 className="flex items-center gap-0.5 border border-stark-border bg-stark-panel px-1.5 py-0.5 disabled:opacity-40 hover:border-stark-accent"
               >
                 <ChevronLeft className="h-3 w-3" />
@@ -557,7 +765,7 @@ export function ElementsLibraryPanel({
               <button
                 type="button"
                 disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                onClick={() => setLibrarySearchState({ page: Math.min(totalPages, page + 1) })}
                 className="flex items-center gap-0.5 border border-stark-border bg-stark-panel px-1.5 py-0.5 disabled:opacity-40 hover:border-stark-accent"
               >
                 <span>Next</span>

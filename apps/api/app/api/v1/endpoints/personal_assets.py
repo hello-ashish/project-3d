@@ -48,6 +48,7 @@ from app.schemas.personal_assets import (
     UserAssetFolderOut,
 )
 from app.services.custom_asset_io import (
+    MAX_UPLOAD_BYTES,
     export_glb_to_format,
     inspect_uploaded_model_bytes,
     process_and_optimize_glb,
@@ -102,7 +103,13 @@ async def inspect_3d_model_upload(
     file: UploadFile = File(...),
     auth: AuthenticatedContext = Depends(require_csrf),
 ) -> Inspect3DModelResponse:
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if not raw_bytes or len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise AppError(
+            "Invalid or oversized 3D model upload (max 50 MB).",
+            code="INVALID_MODEL_UPLOAD_SIZE",
+            status_code=422,
+        )
     filename = file.filename or "uploaded_model.glb"
     report = inspect_uploaded_model_bytes(filename=filename, raw_bytes=raw_bytes)
 
@@ -477,6 +484,8 @@ def save_scene_selection_as_asset(
                 "id": str(n.id),
                 "parentId": str(n.parent_id) if n.parent_id in collected_ids else None,
                 "name": n.name,
+                "visible": bool(n.visible),
+                "librarySlug": (n.metadata_json or {}).get("librarySlug"),
                 "transform": xf,
                 "materialOverrides": n.material_overrides,
                 "glbBytes": glb_bytes,
@@ -512,6 +521,19 @@ def save_scene_selection_as_asset(
     if single_node and single_node.asset_definition_id:
         src_def = db.scalar(select(AssetDefinitionModel).where(AssetDefinitionModel.id == single_node.asset_definition_id))
 
+    component_parts = [
+        {
+            "id": item["id"],
+            "parentId": item["parentId"],
+            "name": item["name"],
+            "visible": item.get("visible", True),
+            "librarySlug": item.get("librarySlug"),
+            "transform": item["transform"],
+            "materialOverrides": copy.deepcopy(item["materialOverrides"]),
+        }
+        for item in export_items
+    ]
+
     asset_def = AssetDefinitionModel(
         id=def_id,
         slug=f"user.{str(auth.user.id)[:8]}.{def_id.hex[:8]}",
@@ -538,11 +560,17 @@ def save_scene_selection_as_asset(
         default_parameters=copy.deepcopy(single_node.parametric_config if is_parametric and single_node else {}),
         default_material=copy.deepcopy(single_node.material_overrides or (src_def.default_material if src_def else {})) if single_node else {},
         material_slots=copy.deepcopy(src_def.material_slots if src_def else [{"name": "Surface", "index": 0}]),
-        variants=[],
+        variants=copy.deepcopy(src_def.variants if src_def and src_def.variants else []),
         polygon_count=total_tris,
         source_type="user_saved",
         license_id="Private-User-Asset",
-        license_info={"commercialAllowed": True, "attribution": "Owner"},
+        license_info={
+            "licenseId": "Private-User-Asset",
+            "commercialAllowed": True,
+            "attribution": auth.user.display_name,
+            "creatorId": str(auth.user.id),
+            "creatorName": auth.user.display_name,
+        },
         is_public=False,
         is_active=True,
         tags=payload.tags or [payload.category, "personal"],
@@ -552,9 +580,42 @@ def save_scene_selection_as_asset(
             "sourceSlug": (single_node.metadata_json or {}).get("librarySlug") if single_node else None,
             "savedMaterialOverrides": copy.deepcopy(single_node.material_overrides) if single_node else None,
             "partCount": len(export_items),
+            "componentParts": component_parts,
+            "provenance": {
+                "creatorId": str(auth.user.id),
+                "creatorName": auth.user.display_name,
+                "sourceProjectId": str(project.id),
+                "sourceProjectName": project.name,
+                "sourceNodeIds": [str(nid) for nid in payload.node_ids],
+                "originalSource": "scene_selection",
+            },
         },
     )
     db.add(asset_def)
+    db.flush()
+
+    if payload.convert_selection_to_component and len(roots) == 1 and roots[0].node_type in ("mesh", "group"):
+        root_node = roots[0]
+        if root_node.node_type == "mesh":
+            root_node.asset_definition_id = asset_def.id
+            root_node.asset_version = asset_def.version
+            root_node.instance_properties = {
+                **(root_node.instance_properties or {}),
+                "componentName": clean_name,
+                "componentVersion": asset_def.version,
+                "hasMaterialOverride": bool(root_node.material_overrides),
+            }
+            db.add(root_node)
+        elif root_node.node_type == "group":
+            root_node.asset_definition_id = asset_def.id
+            root_node.asset_version = asset_def.version
+            root_node.instance_properties = {
+                **(root_node.instance_properties or {}),
+                "componentName": clean_name,
+                "componentVersion": asset_def.version,
+            }
+            db.add(root_node)
+
     db.commit()
     db.refresh(asset_def)
 

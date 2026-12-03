@@ -37,22 +37,25 @@
   --stark-radius-lg: 12px;
 }
 
-/* Future Light Theme Ready */
+/* Light Theme */
 [data-theme="light"] {
   color-scheme: light;
-  --stark-canvas-rgb: 244 246 250;
-  --stark-surface-rgb: 255 255 255;
-  --stark-panel-rgb: 248 250 252;
-  --stark-elevated-rgb: 241 245 249;
-  --stark-hover-rgb: 226 232 240;
-  --stark-border-rgb: 218 224 234;
-  --stark-border-strong-rgb: 185 196 212;
-  --stark-text-rgb: 15 23 42;
-  --stark-muted-rgb: 71 85 105;
-  --stark-dim-rgb: 100 116 139;
-  --stark-accent-rgb: 2 132 199;
-  --stark-accent-strong-rgb: 37 99 235;
-  --stark-accent-muted-rgb: 224 242 254;
+  --stark-canvas-rgb: 241 245 249;        /* #f1f5f9 Crisp studio canvas */
+  --stark-surface-rgb: 255 255 255;       /* #ffffff Pure white sidebar & header */
+  --stark-panel-rgb: 248 250 252;         /* #f8fafc Soft card & subpanel */
+  --stark-elevated-rgb: 226 232 240;      /* #e2e8f0 Popover & secondary surface */
+  --stark-hover-rgb: 203 213 225;         /* #cbd5e1 Interactive hover */
+  --stark-border-rgb: 213 221 232;        /* #d5dde8 Subtle divider */
+  --stark-border-strong-rgb: 168 181 200; /* #a8b5c8 Input & focused border */
+  --stark-text-rgb: 15 23 42;             /* #0f172a Slate-900 primary ink */
+  --stark-muted-rgb: 71 85 105;           /* #475569 Readable muted text */
+  --stark-dim-rgb: 100 116 139;           /* #64748b Technical hints */
+  --stark-accent-rgb: 2 132 199;          /* #0284c7 High-contrast sky-600 */
+  --stark-accent-strong-rgb: 37 99 235;   /* #2563eb Electric blue primary CTA */
+  --stark-accent-muted-rgb: 224 242 254;  /* #e0f2fe Light cyan selection tint */
+  --stark-ok-rgb: 5 150 105;              /* #059669 High-contrast emerald */
+  --stark-warn-rgb: 217 119 6;            /* #d97706 High-contrast amber */
+  --stark-fault-rgb: 220 38 38;           /* #dc2626 High-contrast red */
 }
 
 * {
@@ -112,8 +115,8 @@ body {
   margin-top: -5px;
   border-radius: 9999px;
   background: var(--slider-accent, #38bdf8);
-  border: 2px solid #0a0c10;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 1px 4px rgba(0, 0, 0, 0.65);
+  border: 2px solid rgb(var(--stark-surface-rgb));
+  box-shadow: 0 0 0 1px rgb(var(--stark-border-strong-rgb) / 0.8), 0 1px 3px rgba(15, 23, 42, 0.25);
   cursor: grab;
   transition: transform 0.08s ease;
 }
@@ -135,8 +138,8 @@ body {
   height: 14px;
   border-radius: 9999px;
   background: var(--slider-accent, #38bdf8);
-  border: 2px solid #0a0c10;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 1px 4px rgba(0, 0, 0, 0.65);
+  border: 2px solid rgb(var(--stark-surface-rgb));
+  box-shadow: 0 0 0 1px rgb(var(--stark-border-strong-rgb) / 0.8), 0 1px 3px rgba(15, 23, 42, 0.25);
   cursor: grab;
 }
 

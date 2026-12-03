@@ -42,6 +42,9 @@ export const queryKeys = {
   materials: (filters: Record<string, unknown>) => ["materials", "list", filters] as const,
   materialDetail: (materialId: string) => ["materials", "detail", materialId] as const,
   projectPalettes: (projectId: string) => ["projects", projectId, "palettes"] as const,
+  componentMaster: (projectId: string, assetDefId: string) =>
+    ["projects", projectId, "components", assetDefId] as const,
+  designKits: (projectId: string) => ["projects", projectId, "design-kits"] as const,
   templatesRoot: ["templates"] as const,
   templates: (filters: Record<string, unknown>) => ["templates", "list", filters] as const,
   templateDetail: (templateId: string) => ["templates", "detail", templateId] as const,

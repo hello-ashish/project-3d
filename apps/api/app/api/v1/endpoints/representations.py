@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
@@ -431,6 +433,9 @@ def generate_representation(
     return _build_scene_graph_response(db, project, scene)
 
 
+MAX_REPRESENTATION_UPLOAD_BYTES = 100 * 1024 * 1024
+
+
 @router.post(
     "/import",
     response_model=SceneGraphResponse,
@@ -451,8 +456,15 @@ async def import_representation(
     if membership.role not in ("owner", "editor"):
         raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
 
-    raw_bytes = await file.read()
-    filename = file.filename or "imported_rep.ply"
+    raw_bytes = await file.read(MAX_REPRESENTATION_UPLOAD_BYTES + 1)
+    if not raw_bytes or len(raw_bytes) > MAX_REPRESENTATION_UPLOAD_BYTES:
+        raise AppError(
+            "Invalid or oversized representation upload (max 100 MB).",
+            code="INVALID_REPRESENTATION_UPLOAD_SIZE",
+            status_code=422,
+        )
+    raw_name = Path(file.filename or "imported_rep.ply").name
+    filename = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)[:120] or "imported_rep.ply"
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "ply"
 
     meta: dict[str, Any] = {}

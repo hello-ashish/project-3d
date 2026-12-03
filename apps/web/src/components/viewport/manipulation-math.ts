@@ -519,31 +519,85 @@ export function computeGroundContactCenterY(
   return Number((surfaceY + Math.max(0.02, defaultHeight * 0.5)).toFixed(3));
 }
 
+export interface AlignmentGuideSegment {
+  axis: "x" | "z";
+  kind?: "center" | "edge" | "equal";
+  label?: string;
+  from: [number, number, number];
+  to: [number, number, number];
+}
+
 export interface AlignmentSnapResult {
   x: number;
   z: number;
   snappedTargetX: string | null;
   snappedTargetZ: string | null;
-  guides: Array<{
-    axis: "x" | "z";
-    from: [number, number, number];
-    to: [number, number, number];
-  }>;
+  guides: AlignmentGuideSegment[];
 }
 
+function getNodeFootprintXZ(node: SceneNode): {
+  cx: number;
+  cz: number;
+  halfW: number;
+  halfD: number;
+} {
+  const b = node.bounds;
+  const nt = node.transform?.translation;
+  const dims = getNodeDimensions(node);
+  const halfW =
+    b?.min && b?.max
+      ? Math.max(0.05, (b.max.x - b.min.x) * 0.5)
+      : Math.max(0.05, dims.width * 0.5);
+  const halfD =
+    b?.min && b?.max
+      ? Math.max(0.05, (b.max.z - b.min.z) * 0.5)
+      : Math.max(0.05, dims.depth * 0.5);
+  return {
+    cx: nt?.x ?? (b?.min && b?.max ? (b.min.x + b.max.x) * 0.5 : 0),
+    cz: nt?.z ?? (b?.min && b?.max ? (b.min.z + b.max.z) * 0.5 : 0),
+    halfW,
+    halfD,
+  };
+}
+
+/**
+ * Computes Canva/Figma-style XZ snapping & temporary visual guides:
+ * 1. Center alignment (candidate center == neighbor center)
+ * 2. Edge / face flush alignment (min/max face flush or touching)
+ * 3. Equal-spacing distribution guides along X or Z between pairs of neighbors
+ */
 export function computeAlignmentSnapXZ(
   candidateX: number,
   candidateZ: number,
   candidateY: number,
   nodes: SceneNode[],
   excludeNodeId: string | null,
-  threshold = 0.16
+  threshold = 0.16,
+  candidateDims?: { width: number; depth: number }
 ): AlignmentSnapResult {
   let x = candidateX;
   let z = candidateZ;
+  const hasCandidateDims = Boolean(candidateDims);
+  const halfW = Math.max(0.05, (candidateDims?.width ?? 1.0) * 0.5);
+  const halfD = Math.max(0.05, (candidateDims?.depth ?? 1.0) * 0.5);
+
+  let bestDistX = threshold;
+  let bestX = x;
   let snappedTargetX: string | null = null;
+  let guideX: AlignmentGuideSegment | null = null;
+
+  let bestDistZ = threshold;
+  let bestZ = z;
   let snappedTargetZ: string | null = null;
-  const guides: AlignmentSnapResult["guides"] = [];
+  let guideZ: AlignmentGuideSegment | null = null;
+
+  const peers: Array<{
+    name: string;
+    cx: number;
+    cz: number;
+    halfW: number;
+    halfD: number;
+  }> = [];
 
   for (const n of nodes) {
     if (
@@ -554,28 +608,191 @@ export function computeAlignmentSnapXZ(
     ) {
       continue;
     }
-    const nt = n.transform?.translation;
-    if (!nt) continue;
+    const fp = getNodeFootprintXZ(n);
+    peers.push({ name: n.name, ...fp });
 
-    if (!snappedTargetX && Math.abs(x - nt.x) < threshold) {
-      x = nt.x;
-      snappedTargetX = n.name;
-      guides.push({
-        axis: "z",
-        from: [nt.x, candidateY, Math.min(z, nt.z) - 0.8],
-        to: [nt.x, candidateY, Math.max(z, nt.z) + 0.8],
-      });
+    // X-axis alignment candidates: center, left-edge, right-edge, flush-touching
+    const xCandidates: Array<{
+      targetCenterX: number;
+      lineX: number;
+      kind: "center" | "edge";
+      suffix: string;
+    }> = [
+      { targetCenterX: fp.cx, lineX: fp.cx, kind: "center", suffix: "" },
+      ...(hasCandidateDims
+        ? [
+            {
+              targetCenterX: fp.cx - fp.halfW + halfW,
+              lineX: fp.cx - fp.halfW,
+              kind: "edge" as const,
+              suffix: " (left edge)",
+            },
+            {
+              targetCenterX: fp.cx + fp.halfW - halfW,
+              lineX: fp.cx + fp.halfW,
+              kind: "edge" as const,
+              suffix: " (right edge)",
+            },
+            {
+              targetCenterX: fp.cx + fp.halfW + halfW,
+              lineX: fp.cx + fp.halfW,
+              kind: "edge" as const,
+              suffix: " (flush)",
+            },
+            {
+              targetCenterX: fp.cx - fp.halfW - halfW,
+              lineX: fp.cx - fp.halfW,
+              kind: "edge" as const,
+              suffix: " (flush)",
+            },
+          ]
+        : []),
+    ];
+
+    for (const c of xCandidates) {
+      const dist = Math.abs(candidateX - c.targetCenterX);
+      if (dist < bestDistX) {
+        bestDistX = dist;
+        bestX = c.targetCenterX;
+        snappedTargetX = `${n.name}${c.suffix}`;
+        guideX = {
+          axis: "z",
+          kind: c.kind,
+          from: [c.lineX, candidateY, Math.min(candidateZ, fp.cz) - Math.max(halfD, fp.halfD) - 0.3],
+          to: [c.lineX, candidateY, Math.max(candidateZ, fp.cz) + Math.max(halfD, fp.halfD) + 0.3],
+        };
+      }
     }
-    if (!snappedTargetZ && Math.abs(z - nt.z) < threshold) {
-      z = nt.z;
-      snappedTargetZ = n.name;
-      guides.push({
-        axis: "x",
-        from: [Math.min(x, nt.x) - 0.8, candidateY, nt.z],
-        to: [Math.max(x, nt.x) + 0.8, candidateY, nt.z],
-      });
+
+    // Z-axis alignment candidates: center, front/back edges, flush-touching
+    const zCandidates: Array<{
+      targetCenterZ: number;
+      lineZ: number;
+      kind: "center" | "edge";
+      suffix: string;
+    }> = [
+      { targetCenterZ: fp.cz, lineZ: fp.cz, kind: "center", suffix: "" },
+      ...(hasCandidateDims
+        ? [
+            {
+              targetCenterZ: fp.cz - fp.halfD + halfD,
+              lineZ: fp.cz - fp.halfD,
+              kind: "edge" as const,
+              suffix: " (back edge)",
+            },
+            {
+              targetCenterZ: fp.cz + fp.halfD - halfD,
+              lineZ: fp.cz + fp.halfD,
+              kind: "edge" as const,
+              suffix: " (front edge)",
+            },
+            {
+              targetCenterZ: fp.cz + fp.halfD + halfD,
+              lineZ: fp.cz + fp.halfD,
+              kind: "edge" as const,
+              suffix: " (flush)",
+            },
+            {
+              targetCenterZ: fp.cz - fp.halfD - halfD,
+              lineZ: fp.cz - fp.halfD,
+              kind: "edge" as const,
+              suffix: " (flush)",
+            },
+          ]
+        : []),
+    ];
+
+    for (const c of zCandidates) {
+      const dist = Math.abs(candidateZ - c.targetCenterZ);
+      if (dist < bestDistZ) {
+        bestDistZ = dist;
+        bestZ = c.targetCenterZ;
+        snappedTargetZ = `${n.name}${c.suffix}`;
+        guideZ = {
+          axis: "x",
+          kind: c.kind,
+          from: [Math.min(candidateX, fp.cx) - Math.max(halfW, fp.halfW) - 0.3, candidateY, c.lineZ],
+          to: [Math.max(candidateX, fp.cx) + Math.max(halfW, fp.halfW) + 0.3, candidateY, c.lineZ],
+        };
+      }
     }
-    if (snappedTargetX && snappedTargetZ) break;
+  }
+
+  x = bestX;
+  z = bestZ;
+  const guides: AlignmentGuideSegment[] = [];
+  if (guideX) guides.push(guideX);
+  if (guideZ) guides.push(guideZ);
+
+  // Equal-spacing X & Z check between peers in the same transverse band
+  for (const axisKey of ["x", "z"] as const) {
+    const isX = axisKey === "x";
+    const candHalfPrimary = isX ? halfW : halfD;
+    const candHalfTrans = isX ? halfD : halfW;
+    const candPrimary = isX ? candidateX : candidateZ;
+    const candTrans = isX ? z : x;
+    const bandPeers = peers
+      .filter((p) => {
+        const pTrans = isX ? p.cz : p.cx;
+        const pHalfTrans = isX ? p.halfD : p.halfW;
+        return Math.abs(pTrans - candTrans) <= Math.max(pHalfTrans, candHalfTrans) + 1.2;
+      })
+      .sort((a, b) => (isX ? a.cx - b.cx : a.cz - b.cz));
+
+    for (let i = 0; i < bandPeers.length - 1; i++) {
+      const prev = bandPeers[i];
+      const next = bandPeers[i + 1];
+      const prevEdge = (isX ? prev.cx : prev.cz) + (isX ? prev.halfW : prev.halfD);
+      const nextEdge = (isX ? next.cx : next.cz) - (isX ? next.halfW : next.halfD);
+      const totalFree = nextEdge - prevEdge - candHalfPrimary * 2;
+      if (totalFree <= 0.12) continue;
+      const equalCenter = prevEdge + totalFree * 0.5 + candHalfPrimary;
+      const bestDist = isX ? bestDistX : bestDistZ;
+      if (Math.abs(candPrimary - equalCenter) < Math.min(threshold, bestDist)) {
+        const gap = Number((totalFree * 0.5).toFixed(2));
+        const snapped = Number(equalCenter.toFixed(4));
+        if (isX) {
+          x = snapped;
+          snappedTargetX = `Equal gap (${gap.toFixed(2)}m)`;
+          guides.push(
+            {
+              axis: "x",
+              kind: "equal",
+              label: `${gap.toFixed(2)}m`,
+              from: [prevEdge, candidateY, candTrans],
+              to: [snapped - candHalfPrimary, candidateY, candTrans],
+            },
+            {
+              axis: "x",
+              kind: "equal",
+              label: `${gap.toFixed(2)}m`,
+              from: [snapped + candHalfPrimary, candidateY, candTrans],
+              to: [nextEdge, candidateY, candTrans],
+            }
+          );
+        } else {
+          z = snapped;
+          snappedTargetZ = `Equal gap (${gap.toFixed(2)}m)`;
+          guides.push(
+            {
+              axis: "z",
+              kind: "equal",
+              label: `${gap.toFixed(2)}m`,
+              from: [candTrans, candidateY, prevEdge],
+              to: [candTrans, candidateY, snapped - candHalfPrimary],
+            },
+            {
+              axis: "z",
+              kind: "equal",
+              label: `${gap.toFixed(2)}m`,
+              from: [candTrans, candidateY, snapped + candHalfPrimary],
+              to: [candTrans, candidateY, nextEdge],
+            }
+          );
+        }
+        break;
+      }
+    }
   }
 
   return { x, z, snappedTargetX, snappedTargetZ, guides };
@@ -699,4 +916,85 @@ export function computeResizeHandlePlacement(
     colliderSize: [hitExtent, colliderH, hitExtent],
     colliderLocalOffset: [0, Number(minClearanceOffset.toFixed(4)), 0],
   };
+}
+
+export function inferDefaultPlacementMode(item: {
+  slug: string;
+  categoryId?: string;
+  subcategoryId?: string | null;
+  tags?: string[];
+}): "ground" | "surface" | "wall" {
+  const s = `${item.slug} ${item.subcategoryId ?? ""} ${(item.tags ?? []).join(" ")}`.toLowerCase();
+  if (
+    item.slug === "arch.door" ||
+    item.slug === "arch.window" ||
+    s.includes("wall_lamp") ||
+    s.includes("wall-mounted") ||
+    s.includes("sconce") ||
+    s.includes("picture") ||
+    s.includes("painting") ||
+    s.includes("wall_art") ||
+    s.includes("wall_mirror")
+  ) {
+    return "wall";
+  }
+  if (
+    item.categoryId === "household" &&
+    !s.includes("fridge") &&
+    !s.includes("stove") &&
+    !s.includes("oven") &&
+    !s.includes("washer") &&
+    !s.includes("sink")
+  ) {
+    return "surface";
+  }
+  return "ground";
+}
+
+export function detectPlacementOverlap(
+  pos: { x: number; y: number; z: number },
+  dims: { width: number; height: number; depth: number },
+  nodes: SceneNode[]
+): boolean {
+  const minX = pos.x - dims.width * 0.5;
+  const maxX = pos.x + dims.width * 0.5;
+  const minY = pos.y - dims.height * 0.5;
+  const maxY = pos.y + dims.height * 0.5;
+  const minZ = pos.z - dims.depth * 0.5;
+  const maxZ = pos.z + dims.depth * 0.5;
+
+  const eps = 0.05;
+  for (const n of nodes) {
+    if (
+      !n.visible ||
+      n.nodeType === "group" ||
+      n.nodeType === "camera" ||
+      n.nodeType === "annotation"
+    ) {
+      continue;
+    }
+    const slug = String(n.metadata?.librarySlug ?? "");
+    if (slug === "arch.floor" || slug === "arch.ceiling") continue;
+    const b = n.bounds;
+    const nt = n.transform?.translation ?? { x: 0, y: 0, z: 0 };
+    const nd = getNodeDimensions(n);
+    const nMin = b?.min ?? {
+      x: nt.x - nd.width * 0.5,
+      y: nt.y - nd.height * 0.5,
+      z: nt.z - nd.depth * 0.5,
+    };
+    const nMax = b?.max ?? {
+      x: nt.x + nd.width * 0.5,
+      y: nt.y + nd.height * 0.5,
+      z: nt.z + nd.depth * 0.5,
+    };
+
+    const overlapX = Math.min(maxX, nMax.x) - Math.max(minX, nMin.x);
+    const overlapY = Math.min(maxY, nMax.y) - Math.max(minY, nMin.y);
+    const overlapZ = Math.min(maxZ, nMax.z) - Math.max(minZ, nMin.z);
+    if (overlapX > eps && overlapY > eps && overlapZ > eps) {
+      return true;
+    }
+  }
+  return false;
 }

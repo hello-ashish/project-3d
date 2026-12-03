@@ -51,7 +51,9 @@ MUTATING_AI_OPS = {
     "apply_material",
     "delete_object",
     "duplicate_object",
+    "replace_object",
     "group_objects",
+    "ungroup_objects",
     "align_objects",
     "create_parametric_wall",
     "create_room",
@@ -122,7 +124,16 @@ def validate_and_preview_ai_operations(
 
     checks: list[AIValidationCheck] = []
     warnings: list[str] = []
+    assumptions: list[str] = []
+    conflicts: list[str] = []
     errors: list[str] = []
+    planned_room_bounds: tuple[float, float, float, float] | None = None  # inner min_x, max_x, min_z, max_z
+    placed_aabbs: list[tuple[str, float, float, float, float]] = []
+
+    instance_counts: dict[UUID, int] = {}
+    for sn in nodes:
+        if sn.asset_definition_id:
+            instance_counts[sn.asset_definition_id] = instance_counts.get(sn.asset_definition_id, 0) + 1
 
     if scale_status == "arbitrary":
         warnings.append(
@@ -404,6 +415,72 @@ def validate_and_preview_ai_operations(
                 params.get("assetSlug")
                 or ("arch.wall" if op_type == "create_parametric_wall" else "shape.cube")
             )
+            asset_def_id = params.get("assetDefinitionId")
+            asset_def: AssetDefinitionModel | None = None
+            if asset_def_id:
+                asset_def = db.scalar(
+                    select(AssetDefinitionModel).where(
+                        AssetDefinitionModel.id == asset_def_id,
+                        AssetDefinitionModel.is_active.is_(True),
+                    )
+                )
+            if asset_def is None:
+                asset_def = db.scalar(
+                    select(AssetDefinitionModel).where(
+                        AssetDefinitionModel.slug == slug,
+                        AssetDefinitionModel.is_active.is_(True),
+                    )
+                )
+            if asset_def is None:
+                errors.append(f"Catalog asset '{slug}' is unavailable.")
+                checks.append(AIValidationCheck(name=f"asset_{slug}", passed=False, message="Asset unavailable in catalog."))
+            elif not asset_def.is_public and asset_def.owner_id and asset_def.owner_id != project.owner_id:
+                errors.append("Requested component belongs to another user and cannot be accessed.")
+                checks.append(AIValidationCheck(name=f"asset_{slug}", passed=False, message="Unauthorized private component."))
+            else:
+                checks.append(AIValidationCheck(name=f"asset_{slug}", passed=True, message=f"Verified catalog asset '{asset_def.name}'."))
+                dd = asset_def.default_dimensions or {"width": 1.2, "height": 1.2, "depth": 1.2}
+                pos = params.get("position") or {"x": 0.0, "y": 0.0, "z": 0.0}
+                if not _is_finite_vec3(pos):
+                    errors.append(f"Invalid placement coordinates for '{asset_def.name}'.")
+                    continue
+                dim_ovr = params.get("dimensions") or {}
+                obj_w = float((params.get("parametricConfig") or {}).get("length") or dim_ovr.get("width") or dd.get("width", 1.2))
+                obj_h = float((params.get("parametricConfig") or {}).get("height") or dim_ovr.get("height") or dd.get("height", 1.2))
+                obj_d = float((params.get("parametricConfig") or {}).get("thickness") or dim_ovr.get("depth") or dd.get("depth", 1.2))
+                if not (0.005 <= obj_w <= 120.0 and 0.005 <= obj_h <= 120.0 and 0.005 <= obj_d <= 120.0):
+                    errors.append(f"Dimensions out of valid engineering range for '{asset_def.name}'.")
+                    continue
+                el_name = str(params.get("name") or asset_def.name)
+                if not str(asset_def.slug).startswith("arch.") and str(asset_def.slug) != "furn.rug":
+                    px, pz = float(pos.get("x", 0.0)), float(pos.get("z", 0.0))
+                    ox0, ox1 = px - obj_w * 0.5, px + obj_w * 0.5
+                    oz0, oz1 = pz - obj_d * 0.5, pz + obj_d * 0.5
+                    if planned_room_bounds is not None:
+                        rm_x0, rm_x1, rm_z0, rm_z1 = planned_room_bounds
+                        if ox0 < rm_x0 - 0.15 or ox1 > rm_x1 + 0.15 or oz0 < rm_z0 - 0.15 or oz1 > rm_z1 + 0.15:
+                            conflicts.append(
+                                f"'{el_name}' ({obj_w:.2f}m × {obj_d:.2f}m) extends close to or beyond room wall boundaries."
+                            )
+                    for prev_name, px0, px1, pz0, pz1 in placed_aabbs:
+                        if ox0 < px1 - 0.04 and ox1 > px0 + 0.04 and oz0 < pz1 - 0.04 and oz1 > pz0 + 0.04:
+                            conflicts.append(f"Overlap detected between '{el_name}' and '{prev_name}'.")
+                    placed_aabbs.append((el_name, ox0, ox1, oz0, oz1))
+                added_list = estimated_changes.setdefault("addedObjects", [])
+                added_list.append({
+                    "kind": asset_def.slug,
+                    "name": el_name,
+                    "width": obj_w,
+                    "height": obj_h,
+                    "depth": obj_d,
+                    "position": pos,
+                    "materialId": params.get("materialId"),
+                })
+                summaries.append(f"Create '{el_name}' ({asset_def.slug})")
+
+        elif op_type == "replace_object":
+            ensure_library_seeded(db)
+            slug = str(params.get("assetSlug") or "")
             asset_def = db.scalar(
                 select(AssetDefinitionModel).where(
                     AssetDefinitionModel.slug == slug,
@@ -411,43 +488,41 @@ def validate_and_preview_ai_operations(
                 )
             )
             if asset_def is None:
-                errors.append(f"Catalog asset '{slug}' is unavailable.")
-                checks.append(AIValidationCheck(name=f"asset_{slug}", passed=False, message="Asset unavailable in catalog."))
+                errors.append(f"Replacement asset '{slug}' is unavailable in catalog.")
+                checks.append(AIValidationCheck(name=f"replace_{slug}", passed=False, message="Replacement asset missing."))
             else:
-                checks.append(AIValidationCheck(name=f"asset_{slug}", passed=True, message=f"Verified catalog asset '{asset_def.name}'."))
-                dd = asset_def.default_dimensions or {"width": 1.2, "height": 1.2, "depth": 1.2}
-                pos = params.get("position") or {"x": 0.0, "y": 0.0, "z": 0.0}
-                el_name = str(params.get("name") or asset_def.name)
-                added_list = estimated_changes.setdefault("addedObjects", [])
-                added_list.append({
-                    "kind": slug,
-                    "name": el_name,
-                    "width": float((params.get("parametricConfig") or {}).get("length") or dd.get("width", 1.2)),
-                    "height": float((params.get("parametricConfig") or {}).get("height") or dd.get("height", 1.2)),
-                    "depth": float((params.get("parametricConfig") or {}).get("thickness") or dd.get("depth", 1.2)),
-                    "position": pos,
-                    "materialId": params.get("materialId"),
-                })
-                summaries.append(f"Create '{el_name}' ({slug})")
+                checks.append(AIValidationCheck(name=f"replace_{slug}", passed=True, message=f"Verified replacement '{asset_def.name}'."))
+                for t in resolved_targets:
+                    after_nodes[str(t.id)] = {**(before_nodes[str(t.id)]), "replacedWith": asset_def.name}
+                    summaries.append(f"Replace '{t.name}' with '{asset_def.name}'")
 
         elif op_type == "create_room":
             rw = float(params.get("width", 5.0))
             rl = float(params.get("length", 4.0))
             rh = float(params.get("height", 3.0))
-            if not (rw > 0.5 and rl > 0.5 and rh > 1.0):
-                errors.append("Room dimensions must be positive (width > 0.5, length > 0.5, height > 1.0).")
+            th = float(params.get("wallThickness", 0.18))
+            if not (1.0 <= rw <= 80.0 and 1.0 <= rl <= 80.0 and 1.8 <= rh <= 20.0):
+                errors.append("Room dimensions must be valid (1m–80m width/length, 1.8m–20m ceiling height).")
                 checks.append(AIValidationCheck(name="room_dims", passed=False, message="Invalid room dimensions."))
             else:
                 checks.append(AIValidationCheck(name="room_dims", passed=True, message=f"Validated room plan ({rw:.2f}m × {rl:.2f}m × {rh:.2f}m)."))
+                if float(params.get("elevation", 0.0)) == 0.0 and float(params.get("centerX", 0.0)) == 0.0 and float(params.get("centerZ", 0.0)) == 0.0:
+                    planned_room_bounds = (-rw * 0.5 + th, rw * 0.5 - th, -rl * 0.5 + th, rl * 0.5 - th)
                 added_list = estimated_changes.setdefault("addedObjects", [])
                 added_list.extend([
-                    {"kind": "arch.floor", "name": "Room Floor Slab", "width": rw, "height": 0.16, "depth": rl},
-                    {"kind": "arch.wall", "name": "North Wall", "width": rw, "height": rh, "depth": 0.18},
-                    {"kind": "arch.wall", "name": "South Wall", "width": rw, "height": rh, "depth": 0.18},
-                    {"kind": "arch.wall", "name": "West Wall", "width": rl, "height": rh, "depth": 0.18},
-                    {"kind": "arch.wall", "name": "East Wall", "width": rl, "height": rh, "depth": 0.18},
+                    {"kind": "arch.floor", "name": str(params.get("floorName") or "Room Floor Slab"), "width": rw, "height": 0.16, "depth": rl},
+                    {"kind": "arch.wall", "name": "North Wall", "width": rw, "height": rh, "depth": th},
+                    {"kind": "arch.wall", "name": "South Wall", "width": rw, "height": rh, "depth": th},
+                    {"kind": "arch.wall", "name": "West Wall", "width": rl, "height": rh, "depth": th},
+                    {"kind": "arch.wall", "name": "East Wall", "width": rl, "height": rh, "depth": th},
                 ])
-                summaries.append(f"Create {rw}m × {rl}m × {rh}m Room (Floor + 4 Walls)")
+                win_count = int(params.get("windowCount") if params.get("windowCount") is not None else (1 if params.get("includeWindow") else 0))
+                door_count = int(params.get("doorCount") if params.get("doorCount") is not None else (1 if params.get("includeDoor") else 0))
+                for idx in range(win_count):
+                    added_list.append({"kind": "arch.window", "name": "Room Window" if win_count == 1 else f"Room Window {idx + 1}", "width": 1.2, "height": 1.2, "depth": th})
+                for idx in range(door_count):
+                    added_list.append({"kind": "arch.door", "name": "Room Door" if door_count == 1 else f"Room Door {idx + 1}", "width": float(params.get("doorWidth", 0.96)), "height": min(2.1, rh - 0.25), "depth": th})
+                summaries.append(f"Create {rw}m × {rl}m × {rh}m Room (Floor, 4 Walls, {win_count} Window(s), {door_count} Door(s))")
 
         elif op_type == "create_layout":
             ensure_templates_seeded(db)
@@ -465,6 +540,10 @@ def validate_and_preview_ai_operations(
 
         elif op_type == "update_parameters":
             t0 = resolved_targets[0]
+            if t0.asset_definition_id and instance_counts.get(t0.asset_definition_id, 1) > 1:
+                warnings.append(
+                    f"'{t0.name}' is linked to {instance_counts[t0.asset_definition_id]} component instances; this edit modifies only the selected instance."
+                )
             cfg_patch = params.get("parametricConfig") or {}
             bad = [k for k, v in cfg_patch.items() if isinstance(v, (int, float)) and (not math.isfinite(float(v)) or float(v) <= 0)]
             if bad:
@@ -498,7 +577,7 @@ def validate_and_preview_ai_operations(
                     after_nodes[str(t.id)] = {**(before_nodes[str(t.id)]), "materialId": mid}
                 summaries.append(f"Apply material '{mid}' to {', '.join(t.name for t in resolved_targets)}")
 
-        elif op_type in ("delete_object", "duplicate_object", "create_group", "group_objects", "align_objects", "update_scene_properties"):
+        elif op_type in ("delete_object", "duplicate_object", "create_group", "group_objects", "ungroup_objects", "align_objects", "update_scene_properties"):
             if op_type == "delete_object":
                 for t in resolved_targets:
                     after_nodes[str(t.id)] = {"deleted": True, "name": t.name}
@@ -509,10 +588,17 @@ def validate_and_preview_ai_operations(
                 summaries.append(f"Align {len(resolved_targets)} objects ({params.get('mode', 'symmetric_x')})")
             elif op_type in ("create_group", "group_objects"):
                 summaries.append(f"Group {len(resolved_targets)} objects")
+            elif op_type == "ungroup_objects":
+                summaries.append(f"Ungroup {', '.join(t.name for t in resolved_targets)}")
             elif op_type == "duplicate_object":
-                summaries.append(f"Duplicate '{resolved_targets[0].name}'")
+                summaries.append(f"Duplicate {', '.join(t.name for t in resolved_targets)}")
             else:
                 summaries.append("Update scene properties")
+
+    if conflicts:
+        checks.append(AIValidationCheck(name="spatial_clearance", passed=False, message="; ".join(conflicts)))
+    else:
+        checks.append(AIValidationCheck(name="spatial_clearance", passed=True, message="No wall/furniture overlaps detected."))
 
     is_valid = len(errors) == 0
     report = AIValidationReport(
@@ -529,5 +615,7 @@ def validate_and_preview_ai_operations(
         afterState={"nodes": after_nodes},
         estimatedChanges=estimated_changes,
         warnings=warnings,
+        assumptions=assumptions,
+        conflicts=conflicts,
     )
     return report, preview

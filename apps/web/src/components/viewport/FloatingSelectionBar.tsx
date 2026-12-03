@@ -4,13 +4,19 @@ import type { SceneNode } from "@stark/scene-schema";
 import {
   ArrowDownToLine,
   BookmarkPlus,
+  BrickWall,
   Compass,
   Copy,
   Eye,
   EyeOff,
+  FolderMinus,
   Lock,
   MoreHorizontal,
+  Palette,
+  RefreshCw,
+  RotateCcw,
   RotateCw,
+  Scissors,
   Trash2,
   Unlock,
 } from "lucide-react";
@@ -19,6 +25,7 @@ import { Divider, IconButton, Popover } from "@/components/ui";
 import {
   useDeleteSceneNodeMutation,
   useDuplicateSceneNodeMutation,
+  useUngroupSceneNodeMutation,
   useUpdateSceneNodeMutation,
 } from "@/lib/queries";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -44,7 +51,14 @@ export function FloatingSelectionBar({
 }) {
   const {
     setSelectedNodeId,
+    setClipboardSnapshots,
+    setReplaceTargetNodeId,
     setSaveAsAssetModalOpen,
+    setLeftTab,
+    setRightTab,
+    setLeftPanelOpen,
+    rightPanelOpen,
+    toggleRightPanel,
     triggerCameraCommand,
     setSaveStatus,
   } = useWorkspaceStore();
@@ -52,8 +66,13 @@ export function FloatingSelectionBar({
   const updateNodeMutation = useUpdateSceneNodeMutation(projectId);
   const duplicateNodeMutation = useDuplicateSceneNodeMutation(projectId);
   const deleteNodeMutation = useDeleteSceneNodeMutation(projectId);
+  const ungroupNodeMutation = useUngroupSceneNodeMutation(projectId);
 
   if (!selectedNode || !anchor || !anchor.visible) return null;
+
+  const slug = String(selectedNode.metadata?.librarySlug ?? "");
+  const isWall = slug === "arch.wall" || slug === "arch.interior_wall";
+  const isFurnitureOrMesh = selectedNode.nodeType === "mesh" && !isWall;
 
   const clampedX = Math.max(
     130,
@@ -163,6 +182,59 @@ export function FloatingSelectionBar({
         <ArrowDownToLine className="h-3.5 w-3.5" />
       </IconButton>
 
+      {isWall && (
+        <IconButton
+          size="sm"
+          label="Wall Openings & Parameters"
+          onClick={() => {
+            setRightTab("inspector");
+            if (!rightPanelOpen) toggleRightPanel();
+          }}
+        >
+          <BrickWall className="h-3.5 w-3.5 text-stark-accent" />
+        </IconButton>
+      )}
+
+      {isFurnitureOrMesh && (
+        <IconButton
+          size="sm"
+          label="Materials & Appearance"
+          onClick={() => {
+            setLeftTab("materials");
+            setLeftPanelOpen(true);
+          }}
+        >
+          <Palette className="h-3.5 w-3.5 text-stark-accent" />
+        </IconButton>
+      )}
+
+      <IconButton
+        size="sm"
+        label={selectedNode.visible ? "Hide Object" : "Show Object"}
+        active={!selectedNode.visible}
+        onClick={async () => {
+          setSaveStatus("saving");
+          try {
+            await updateNodeMutation.mutateAsync({
+              nodeId: selectedNode.id,
+              input: { visible: !selectedNode.visible },
+            });
+            setSaveStatus("saved");
+          } catch (err) {
+            setSaveStatus(
+              "save_failed",
+              err instanceof Error ? err.message : "Failed to toggle visibility"
+            );
+          }
+        }}
+      >
+        {selectedNode.visible ? (
+          <Eye className="h-3.5 w-3.5" />
+        ) : (
+          <EyeOff className="h-3.5 w-3.5 text-stark-warn" />
+        )}
+      </IconButton>
+
       <IconButton
         size="sm"
         label={selectedNode.locked ? "Unlock" : "Lock"}
@@ -184,11 +256,34 @@ export function FloatingSelectionBar({
         }}
       >
         {selectedNode.locked ? (
-          <Lock className="h-3.5 w-3.5 text-amber-300" />
+          <Lock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-300" />
         ) : (
           <Unlock className="h-3.5 w-3.5" />
         )}
       </IconButton>
+
+      {selectedNode.nodeType === "group" && (
+        <IconButton
+          size="sm"
+          label="Ungroup (Ctrl/Cmd+Shift+G)"
+          disabled={selectedNode.locked || ungroupNodeMutation.isPending}
+          onClick={async () => {
+            setSaveStatus("saving");
+            try {
+              await ungroupNodeMutation.mutateAsync(selectedNode.id);
+              setSelectedNodeId(null);
+              setSaveStatus("saved");
+            } catch (err) {
+              setSaveStatus(
+                "save_failed",
+                err instanceof Error ? err.message : "Ungroup failed"
+              );
+            }
+          }}
+        >
+          <FolderMinus className="h-3.5 w-3.5" />
+        </IconButton>
+      )}
 
       <IconButton
         size="sm"
@@ -233,6 +328,70 @@ export function FloatingSelectionBar({
               <Compass className="h-3.5 w-3.5 text-stark-accent" />
               <span>Focus Camera (F)</span>
             </button>
+            {!selectedNode.locked && selectedNode.nodeType === "mesh" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReplaceTargetNodeId(selectedNode.id);
+                  close();
+                }}
+                className="flex w-full items-center gap-2 rounded-starkSm px-2 py-1.5 text-left text-stark-text hover:bg-stark-hover"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-stark-accent" />
+                <span>Replace Asset</span>
+              </button>
+            )}
+            {!selectedNode.locked && (
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    close();
+                    setSaveStatus("saving");
+                    try {
+                      const dims = getNodeDimensions(selectedNode);
+                      const baseY = Number((dims.height * 0.5).toFixed(4));
+                      await updateNodeMutation.mutateAsync({
+                        nodeId: selectedNode.id,
+                        input: {
+                          transform: {
+                            translation: { x: 0, y: baseY, z: 0 },
+                            rotation: { x: 0, y: 0, z: 0, w: 1 },
+                            scale: { x: 1, y: 1, z: 1 },
+                          },
+                        },
+                      });
+                      setSaveStatus("saved");
+                    } catch {
+                      setSaveStatus("save_failed", "Reset transform failed");
+                    }
+                  }}
+                  className="flex w-full items-center gap-2 rounded-starkSm px-2 py-1.5 text-left text-stark-text hover:bg-stark-hover"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset Transform</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    close();
+                    setClipboardSnapshots([selectedNode]);
+                    setSaveStatus("saving");
+                    try {
+                      await deleteNodeMutation.mutateAsync(selectedNode.id);
+                      setSelectedNodeId(null);
+                      setSaveStatus("saved");
+                    } catch {
+                      setSaveStatus("save_failed", "Cut failed");
+                    }
+                  }}
+                  className="flex w-full items-center gap-2 rounded-starkSm px-2 py-1.5 text-left text-stark-text hover:bg-stark-hover"
+                >
+                  <Scissors className="h-3.5 w-3.5" />
+                  <span>Cut (Ctrl/Cmd+X)</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={async () => {
@@ -267,7 +426,7 @@ export function FloatingSelectionBar({
                 setSaveAsAssetModalOpen(true);
                 close();
               }}
-              className="flex w-full items-center gap-2 rounded-starkSm px-2 py-1.5 text-left font-medium text-cyan-300 hover:bg-cyan-500/10"
+              className="flex w-full items-center gap-2 rounded-starkSm px-2 py-1.5 text-left font-medium text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
             >
               <BookmarkPlus className="h-3.5 w-3.5" />
               <span>Save to My Assets</span>

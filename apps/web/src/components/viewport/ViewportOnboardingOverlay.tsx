@@ -203,7 +203,7 @@ export function ViewportOnboardingOverlay({
                 <button
                   type="button"
                   onClick={() => setOnboardingStep(onboardingStep + 1)}
-                  className="rounded-full bg-stark-accentMuted px-2.5 py-0.5 text-[11px] font-medium text-stark-accent hover:bg-stark-accent hover:text-slate-950"
+                  className="rounded-full bg-stark-accentMuted px-2.5 py-0.5 text-[11px] font-medium text-stark-accent hover:bg-stark-accent hover:text-white dark:hover:text-slate-950"
                 >
                   Next
                 </button>
@@ -211,7 +211,7 @@ export function ViewportOnboardingOverlay({
                 <button
                   type="button"
                   onClick={() => setOnboardingDismissed(true)}
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/30"
+                  className="inline-flex items-center gap-1 rounded-full bg-stark-ok/15 px-2.5 py-0.5 text-[11px] font-medium text-stark-ok hover:bg-stark-ok/25"
                 >
                   <CheckCircle2 className="h-3 w-3" />
                   <span>Done</span>

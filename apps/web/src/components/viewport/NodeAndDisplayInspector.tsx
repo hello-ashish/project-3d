@@ -37,6 +37,7 @@ import {
 } from "@/components/projects/project-meta";
 import { Badge, Button } from "@/components/ui";
 import {
+  downloadAuthenticatedFile,
   getNodeExportUrl,
   getRepresentationContentUrl,
   type ExportModelFormat,
@@ -60,6 +61,7 @@ import {
 } from "@/stores/workspace-store";
 import { computeMeasureReadout } from "./ViewportEditOverlays";
 import { MaterialInspectorSection } from "./MaterialInspectorSection";
+import { ComponentInstanceCard } from "./ComponentInstanceCard";
 import { ParametricObjectInspector } from "./ParametricObjectInspector";
 import { SimpleObjectInspector } from "./SimpleObjectInspector";
 
@@ -318,17 +320,30 @@ export function NodeAndDisplayInspector({
     (paramSpec?.material as ArchitecturalMaterialType | undefined) ??
     (selectedNode?.metadata?.material as ArchitecturalMaterialType | undefined);
 
+  const selectedNodeId = selectedNode?.id ?? null;
+  const specW = typeof paramSpec?.width === "number" ? paramSpec.width : bboxDims?.w;
+  const specH = typeof paramSpec?.height === "number" ? paramSpec.height : bboxDims?.h;
+  const specD = typeof paramSpec?.thickness === "number" ? paramSpec.thickness : bboxDims?.d;
+
   useEffect(() => {
-    if (!selectedNode) return;
+    if (!selectedNodeId) return;
     if (selectedCompType) setCompType(selectedCompType);
     if (selectedCompMat) setCompMaterial(selectedCompMat);
-    const w = typeof paramSpec?.width === "number" ? paramSpec.width : bboxDims?.w;
-    const h = typeof paramSpec?.height === "number" ? paramSpec.height : bboxDims?.h;
-    const d = typeof paramSpec?.thickness === "number" ? paramSpec.thickness : bboxDims?.d;
-    if (w) setCompW(w.toFixed(2));
-    if (h) setCompH(h.toFixed(2));
-    if (d) setCompD(d.toFixed(2));
-  }, [selectedNode?.id, selectedCompType, selectedCompMat]);
+    if (specW) setCompW(specW.toFixed(2));
+    if (specH) setCompH(specH.toFixed(2));
+    if (specD) setCompD(specD.toFixed(2));
+  }, [selectedNodeId, selectedCompType, selectedCompMat, specW, specH, specD]);
+
+  const handleDownload = async (url: string, filename: string) => {
+    setOpError(null);
+    try {
+      await downloadAuthenticatedFile(url, filename);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Download failed";
+      setOpError(msg);
+      setSaveStatus("save_failed", msg);
+    }
+  };
 
   const handleToggleIsolateSelected = async () => {
     if (!selectedNode) return;
@@ -454,14 +469,19 @@ export function NodeAndDisplayInspector({
                     </div>
                   )}
                   <div className="mt-1.5 space-y-1.5">
-                    <a
-                      href={getRepresentationContentUrl(projectId, representation.id)}
-                      download
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDownload(
+                          getRepresentationContentUrl(projectId, representation.id),
+                          `${(selectedNode.name || "representation").replace(/[^a-z0-9._-]+/gi, "_")}.${representation.format.toLowerCase()}`
+                        )
+                      }
                       className="inline-flex w-full items-center justify-center gap-1.5 border border-stark-borderStrong bg-stark-surface px-2 py-1 text-[10px] text-stark-text hover:border-stark-accent hover:text-stark-accent"
                     >
                       <Download className="h-3 w-3" />
                       <span>Export Source {representation.format.toUpperCase()}</span>
-                    </a>
+                    </button>
                     {(selectedNode.nodeType === "mesh" ||
                       selectedNode.nodeType === "group" ||
                       representation.format.toLowerCase() === "glb") && (
@@ -472,14 +492,19 @@ export function NodeAndDisplayInspector({
                         <div className="grid grid-cols-5 gap-1">
                           {(["glb", "gltf", "obj", "stl", "ply"] as ExportModelFormat[]).map(
                             (fmt) => (
-                              <a
+                              <button
                                 key={fmt}
-                                href={getNodeExportUrl(projectId, selectedNode.id, fmt)}
-                                download
+                                type="button"
+                                onClick={() =>
+                                  void handleDownload(
+                                    getNodeExportUrl(projectId, selectedNode.id, fmt),
+                                    `${(selectedNode.name || "object").replace(/[^a-z0-9._-]+/gi, "_")}.${fmt}`
+                                  )
+                                }
                                 className="border border-stark-borderStrong bg-stark-surface py-1 text-center text-[9px] uppercase text-stark-muted hover:border-stark-accent hover:text-stark-accent"
                               >
                                 {fmt}
-                              </a>
+                              </button>
                             )
                           )}
                         </div>
@@ -516,6 +541,14 @@ export function NodeAndDisplayInspector({
           {(selectedNode.nodeType === "mesh" ||
             Boolean(selectedNode.representationId)) && (
             <MaterialInspectorSection projectId={projectId} node={selectedNode} />
+          )}
+
+          {selectedNode.assetDefinitionId && (
+            <ComponentInstanceCard
+              projectId={projectId}
+              node={selectedNode}
+              nodes={nodes}
+            />
           )}
 
           {/* Phase 7 Multi-Representation, Segmentation & Alignment */}

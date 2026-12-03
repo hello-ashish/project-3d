@@ -311,6 +311,7 @@ export function ModelThumbnail3D({
   >(initialCached ? "ready" : "idle");
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [svgFailed, setSvgFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
 
   useEffect(() => {
     const cached = memoryThumbnailCache.get(cacheKey);
@@ -390,7 +391,7 @@ export function ModelThumbnail3D({
     return () => {
       cancelled = true;
     };
-  }, [inView, modelUrl, cacheKey, dataUrl, fallbackThumbnailUrl]);
+  }, [inView, modelUrl, cacheKey, dataUrl, fallbackThumbnailUrl, retrySeq]);
 
   const effectiveStatus =
     status === "fallback" && (!fallbackThumbnailUrl || svgFailed)
@@ -473,6 +474,23 @@ export function ModelThumbnail3D({
           >
             {errorDetail || categoryLabel || "3D model failed to load"}
           </span>
+          {modelUrl && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                memoryThumbnailCache.delete(cacheKey);
+                setDataUrl(null);
+                setSvgFailed(false);
+                setErrorDetail(null);
+                setStatus("loading");
+                setRetrySeq((n) => n + 1);
+              }}
+              className="mt-0.5 rounded border border-stark-border bg-stark-surface px-1.5 py-0.5 text-[9px] text-stark-accent hover:border-stark-accent"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
     </div>

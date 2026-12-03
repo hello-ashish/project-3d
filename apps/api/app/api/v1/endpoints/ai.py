@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import json
 import math
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+import httpx
 import numpy as np
 from fastapi import APIRouter, Body, Depends, status
-from sqlalchemy import asc, desc, func, select
+from fastapi.responses import StreamingResponse
+from sqlalchemy import asc, delete, desc, func, select
 from sqlalchemy.orm import Session
 from stark_operation_schema import (
     AIConversationMessage,
+    AIPreviewVariation,
     AIProposal,
     AIProposalCandidate,
     AIPreviewData,
@@ -212,6 +217,7 @@ def propose_ai_operations(
             status_code=503,
         )
 
+    t_start = time.monotonic()
     scene = _get_active_scene(db, project)
     scene_context = build_compact_scene_context(
         db,
@@ -219,6 +225,8 @@ def propose_ai_operations(
         scene,
         selected_node_ids=payload.selected_node_ids,
         selected_point_indices=payload.selected_point_indices,
+        user_id=auth.user.id,
+        context_scope=payload.context_scope,
     )
 
     recent_msgs = list(
@@ -303,7 +311,13 @@ def propose_ai_operations(
         )
     except Exception as exc:
         err_str = str(exc)
-        is_rate_limit = "429" in err_str or "rate" in err_str.lower() or "timeout" in err_str.lower()
+        is_rate_limit = (
+            isinstance(exc, httpx.TimeoutException)
+            or "429" in err_str
+            or "rate" in err_str.lower()
+            or "timeout" in err_str.lower()
+            or "timed out" in err_str.lower()
+        )
         if settings.AI_PROVIDER == "auto" or is_rate_limit:
             result = DeterministicSceneInterpreter().interpret(
                 prompt=payload.prompt.strip(),
@@ -409,6 +423,46 @@ def propose_ai_operations(
         scale_status=str(scene_context.get("scaleStatus", "arbitrary")),
     )
 
+    validated_variations: list[AIPreviewVariation] = []
+    for raw_v in (getattr(result, "variations", None) or [])[:4]:
+        try:
+            v_norm = normalize_ai_operations(list(raw_v.get("operations") or []), scene_context)
+            v_ops = [StructuredAIOperation.model_validate(o) for o in v_norm]
+            v_rep, v_prev = validate_and_preview_ai_operations(
+                db,
+                project,
+                scene,
+                membership,
+                v_ops,
+                expected_scene_version=int(scene_context["sceneVersionSequence"]),
+                scale_status=str(scene_context.get("scaleStatus", "arbitrary")),
+            )
+            if v_rep.valid:
+                validated_variations.append(
+                    AIPreviewVariation(
+                        id=str(raw_v.get("id") or f"var_{len(validated_variations) + 1}"),
+                        title=str(raw_v.get("title") or "Design Variation"),
+                        description=str(raw_v.get("description") or ""),
+                        style=raw_v.get("style"),
+                        assetChoices=[str(x) for x in (raw_v.get("assetChoices") or [])],
+                        materialChoices=[str(x) for x in (raw_v.get("materialChoices") or [])],
+                        dimensions=dict(raw_v.get("dimensions") or {}),
+                        assumptions=[str(x) for x in (raw_v.get("assumptions") or [])],
+                        operations=v_ops,
+                        previewData=v_prev.model_dump(mode="json", by_alias=True),
+                    )
+                )
+        except Exception:
+            continue
+    if validated_variations:
+        preview.variations = validated_variations
+
+    elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+    usage_base = dict(getattr(result, "usage_metrics", None) or {})
+    usage_base.setdefault("provider", result.provider_name)
+    usage_base["latencyMs"] = elapsed_ms
+    preview.usage_metrics = usage_base
+
     prop_status = "pending_review" if report.valid else "invalid"
     proposal = AIProposalModel(
         project_id=project.id,
@@ -499,10 +553,26 @@ def approve_ai_proposal(
             status_code=409,
         )
 
-    all_ops = [
-        StructuredAIOperation.model_validate(op)
-        for op in (proposal.proposed_operations or [])
-    ]
+    if (
+        isinstance(payload, AIApproveProposalRequest)
+        and payload.variation_index is not None
+    ):
+        variations = list((proposal.preview_data or {}).get("variations") or [])
+        if payload.variation_index < 0 or payload.variation_index >= len(variations):
+            raise AppError("Requested design variation index is invalid.", code="INVALID_VARIATION_INDEX", status_code=400)
+        selected_var = variations[payload.variation_index]
+        all_ops = [
+            StructuredAIOperation.model_validate(op)
+            for op in (selected_var.get("operations") or [])
+        ]
+        proposal.proposed_operations = [
+            op.model_dump(mode="json", by_alias=True) for op in all_ops
+        ]
+    else:
+        all_ops = [
+            StructuredAIOperation.model_validate(op)
+            for op in (proposal.proposed_operations or [])
+        ]
     if isinstance(payload, AIApproveProposalRequest) and payload.operation_indices is not None:
         idx_set = set(payload.operation_indices)
         structured_ops = [op for idx, op in enumerate(all_ops) if idx in idx_set]
@@ -1052,6 +1122,9 @@ def approve_ai_proposal(
             raise
         raise AppError(f"AI execution failed and rolled back cleanly: {exc}", code="AI_EXECUTION_ERROR", status_code=400) from exc
 
+    # Flush pending operations (autoflush=False) so sequence query detects all ops recorded above
+    db.flush()
+
     # Annotate recorded EditOperations cleanly with aiProposalId
     new_ops = list(
         db.scalars(
@@ -1243,3 +1316,55 @@ def reapply_ai_proposal(
         auth=auth,
         db=db,
     )
+
+
+@router.post(
+    "/propose/stream",
+    summary="Stream progressive AI proposal stages as NDJSON events ending with proposal payload",
+)
+def stream_propose_ai_operations(
+    project_id: UUID,
+    payload: AIProposeRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    def _event_stream():
+        yield json.dumps({"stage": "context", "message": "Analyzing project scene graph, rooms, and catalog..."}) + "\n"
+        yield json.dumps({"stage": "planning", "message": "Planning valid 3D geometry and spatial clearances..."}) + "\n"
+        result = propose_ai_operations(
+            project_id=project_id,
+            payload=payload,
+            auth=auth,
+            db=db,
+        )
+        yield json.dumps({"stage": "complete", "result": result.model_dump(mode="json", by_alias=True)}) + "\n"
+
+    return StreamingResponse(_event_stream(), media_type="application/x-ndjson")
+
+
+@router.post(
+    "/reset",
+    summary="Start a fresh AI conversation for this project without altering any scene geometry",
+)
+def reset_ai_conversation(
+    project_id: UUID,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    project, _ = _get_authorized_project(
+        db=db, project_id=project_id, user_id=auth.user.id
+    )
+    scene = _get_active_scene(db, project)
+    db.execute(
+        delete(AIConversationMessageModel).where(
+            AIConversationMessageModel.scene_id == scene.id
+        )
+    )
+    db.execute(
+        delete(AIProposalModel).where(
+            AIProposalModel.scene_id == scene.id,
+            AIProposalModel.status.in_(("pending_review", "needs_clarification", "invalid")),
+        )
+    )
+    db.commit()
+    return {"reset": True, "sceneId": str(scene.id)}

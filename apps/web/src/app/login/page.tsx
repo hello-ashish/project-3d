@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { ArrowRight, Layers, Lock } from "lucide-react";
 
-import { Badge, Button, Field, Input, Panel, Spinner } from "@/components/ui";
+import { Badge, Button, Field, Input, Panel, Spinner, ThemeToggleButton } from "@/components/ui";
 import { ApiClientError } from "@/lib/api";
 import { useLoginMutation } from "@/lib/queries";
 
@@ -43,7 +43,10 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="stark-grid-bg flex min-h-screen w-screen flex-col items-center justify-center bg-stark-canvas p-4">
+    <div className="stark-grid-bg relative flex min-h-screen w-screen flex-col items-center justify-center bg-stark-canvas p-4">
+      <div className="absolute right-4 top-4">
+        <ThemeToggleButton showLabel />
+      </div>
       <div className="mb-6 flex items-center gap-3">
         <span className="flex h-10 w-10 items-center justify-center rounded-starkMd border border-stark-accent/60 bg-stark-accentMuted/40 text-stark-accent shadow-sm">
           <Layers className="h-5 w-5" />
@@ -68,7 +71,7 @@ export default function LoginPage() {
           {formError && (
             <div
               role="alert"
-              className="rounded-starkSm border border-stark-fault/50 bg-stark-fault/10 px-3 py-2 font-sans text-xs text-red-200"
+              className="rounded-starkSm border border-stark-fault/50 bg-stark-fault/10 px-3 py-2 font-sans text-xs text-stark-fault"
             >
               {formError}
             </div>

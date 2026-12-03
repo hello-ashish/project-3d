@@ -31,6 +31,7 @@ class AIProposeRequest(BaseModel):
         default_factory=list, alias="selectedPointIndices"
     )
     clarify_node_ids: list[UUID] = Field(default_factory=list, alias="clarifyNodeIds")
+    context_scope: str = Field(default="auto", alias="contextScope")
     auto_approve: bool = Field(default=False, alias="autoApprove")
 
 
@@ -38,6 +39,7 @@ class AIApproveProposalRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     operation_indices: list[int] | None = Field(default=None, alias="operationIndices")
+    variation_index: int | None = Field(default=None, alias="variationIndex")
 
 
 class AIHistoryResponse(BaseModel):

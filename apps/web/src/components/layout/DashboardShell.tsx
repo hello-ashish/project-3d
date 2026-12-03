@@ -19,7 +19,7 @@ import { AuthGuard } from "@/components/auth/AuthGuard";
 import { ErrorBoundary } from "@/components/feedback/ErrorBoundary";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { UserAccountMenu } from "@/components/layout/UserAccountMenu";
-import { Breadcrumb, Button } from "@/components/ui";
+import { Breadcrumb, Button, ThemeToggleButton } from "@/components/ui";
 import { getClientEnv } from "@/lib/env";
 import {
   useWorkspaceStore,
@@ -109,6 +109,8 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               <Activity className="h-3.5 w-3.5 text-stark-ok" />
               <span className="hidden lg:inline">Health</span>
             </Link>
+
+            <ThemeToggleButton showLabel />
 
             <UserAccountMenu />
           </div>

@@ -33,6 +33,10 @@ export function CameraRig({
   const cameraMode = useWorkspaceStore((s) => s.cameraMode);
   const cameraCommand = useWorkspaceStore((s) => s.cameraCommand);
   const cameraAxisCommand = useWorkspaceStore((s) => s.cameraAxisCommand);
+  const cameraGotoCommand = useWorkspaceStore((s) => s.cameraGotoCommand);
+  const viewportCaptureRequestSeq = useWorkspaceStore(
+    (s) => s.viewportCaptureRequestSeq
+  );
   const activeTool = useWorkspaceStore((s) => s.activeTool);
   const isDraggingGizmo = useWorkspaceStore((s) => s.isDraggingGizmo);
   const clearCameraCommand = useWorkspaceStore((s) => s.clearCameraCommand);
@@ -40,9 +44,13 @@ export function CameraRig({
     (s) => s.clearCameraAxisCommand
   );
   const syncCameraPosition = useWorkspaceStore((s) => s.syncCameraPosition);
+  const setCameraPoseLive = useWorkspaceStore((s) => s.setCameraPoseLive);
+  const setLastCapturedRenderDataUrl = useWorkspaceStore(
+    (s) => s.setLastCapturedRenderDataUrl
+  );
 
   const controlsRef = useRef<OrbitControlsImpl>(null);
-  const { camera, size } = useThree();
+  const { camera, size, gl, scene } = useThree();
 
   const savedPoseRef = useRef<{
     position: THREE.Vector3;
@@ -78,6 +86,8 @@ export function CameraRig({
 
   const lastHandledSeqRef = useRef<number>(-1);
   const lastHandledAxisSeqRef = useRef<number>(-1);
+  const lastHandledGotoSeqRef = useRef<number>(-1);
+  const lastHandledCaptureSeqRef = useRef<number>(0);
   const lastSyncedPosRef = useRef<{ x: number; y: number; z: number }>({
     x: 4.5,
     y: 3.2,
@@ -190,6 +200,55 @@ export function CameraRig({
       orthoZoom: pose.orthoZoom,
     };
   }, [cameraCommand, clearCameraCommand, camera]);
+
+  useEffect(() => {
+    if (!cameraGotoCommand) return;
+    if (cameraGotoCommand.seq === lastHandledGotoSeqRef.current) return;
+    lastHandledGotoSeqRef.current = cameraGotoCommand.seq;
+    transitionRef.current = {
+      position: new THREE.Vector3(
+        cameraGotoCommand.position.x,
+        cameraGotoCommand.position.y,
+        cameraGotoCommand.position.z
+      ),
+      target: new THREE.Vector3(
+        cameraGotoCommand.target.x,
+        cameraGotoCommand.target.y,
+        cameraGotoCommand.target.z
+      ),
+      orthoZoom: null,
+    };
+    if (
+      typeof cameraGotoCommand.fov === "number" &&
+      camera instanceof THREE.PerspectiveCamera
+    ) {
+      camera.fov = cameraGotoCommand.fov;
+      camera.updateProjectionMatrix();
+    }
+  }, [cameraGotoCommand, camera]);
+
+  useEffect(() => {
+    if (
+      viewportCaptureRequestSeq === 0 ||
+      viewportCaptureRequestSeq === lastHandledCaptureSeqRef.current
+    ) {
+      return;
+    }
+    lastHandledCaptureSeqRef.current = viewportCaptureRequestSeq;
+    try {
+      gl.render(scene, camera);
+      const dataUrl = gl.domElement.toDataURL("image/png");
+      setLastCapturedRenderDataUrl(dataUrl);
+    } catch {
+      setLastCapturedRenderDataUrl(null);
+    }
+  }, [
+    viewportCaptureRequestSeq,
+    gl,
+    scene,
+    camera,
+    setLastCapturedRenderDataUrl,
+  ]);
 
   // Apply explicit X/Y/Z axis slide changes cleanly to both camera position and OrbitControls target.
   useEffect(() => {
@@ -385,6 +444,24 @@ export function CameraRig({
         dampingFactor={0.08}
         screenSpacePanning
         mouseButtons={mouseButtons}
+        onEnd={() => {
+          const ctrl = controlsRef.current;
+          setCameraPoseLive({
+            position: {
+              x: Number(camera.position.x.toFixed(3)),
+              y: Number(camera.position.y.toFixed(3)),
+              z: Number(camera.position.z.toFixed(3)),
+            },
+            target: ctrl
+              ? {
+                  x: Number(ctrl.target.x.toFixed(3)),
+                  y: Number(ctrl.target.y.toFixed(3)),
+                  z: Number(ctrl.target.z.toFixed(3)),
+                }
+              : { x: 0, y: 0, z: 0 },
+            fov: camera instanceof THREE.PerspectiveCamera ? camera.fov : 50,
+          });
+        }}
       />
     </>
   );

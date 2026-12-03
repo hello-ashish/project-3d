@@ -68,6 +68,7 @@ MATERIAL_LIBRARY: list[dict[str, Any]] = [
     _mat_entry("mat.stone", "Ashlar Stone", "construction", [0.56, 0.53, 0.48], roughness=0.88, metallic=0.02, pattern="block", grain=0.10, normal_strength=2.8),
     _mat_entry("mat.marble", "Carrara Marble", "construction", [0.93, 0.93, 0.94], roughness=0.22, metallic=0.04, pattern="marble", grain=0.08, normal_strength=0.6),
     _mat_entry("mat.ceramic", "Glazed Ceramic Tile", "construction", [0.88, 0.90, 0.92], roughness=0.18, metallic=0.05, pattern="tile", grain=0.04, normal_strength=1.8),
+    _mat_entry("mat.roof_shingle", "Architectural Roof Shingle", "construction", [0.28, 0.30, 0.34], roughness=0.84, metallic=0.04, pattern="block", grain=0.09, normal_strength=2.4),
     _mat_entry("mat.asphalt", "Road Asphalt", "construction", [0.18, 0.19, 0.21], roughness=0.92, metallic=0.02, pattern="speckle", grain=0.12, normal_strength=3.0),
 
     # 2. WOOD
@@ -75,13 +76,17 @@ MATERIAL_LIBRARY: list[dict[str, Any]] = [
     _mat_entry("mat.dark_oak", "Dark Smoked Oak", "wood", [0.38, 0.25, 0.15], roughness=0.60, metallic=0.03, pattern="plank", grain=0.09, normal_strength=1.6),
     _mat_entry("mat.walnut", "Rich Walnut", "wood", [0.46, 0.28, 0.17], roughness=0.52, metallic=0.04, pattern="plank", grain=0.10, normal_strength=1.5),
     _mat_entry("mat.pine", "Warm Pine", "wood", [0.82, 0.66, 0.42], roughness=0.64, metallic=0.02, pattern="plank", grain=0.08, normal_strength=1.4),
+    _mat_entry("mat.birch", "Nordic Birch", "wood", [0.86, 0.78, 0.64], roughness=0.54, metallic=0.02, pattern="plank", grain=0.05, normal_strength=1.1),
+    _mat_entry("mat.plywood", "Engineered Plywood", "wood", [0.78, 0.67, 0.50], roughness=0.68, metallic=0.01, pattern="plank", grain=0.07, normal_strength=1.3),
     _mat_entry("mat.painted_wood", "Painted Wood", "wood", [0.84, 0.86, 0.85], roughness=0.48, metallic=0.03, pattern="plank", grain=0.03, normal_strength=0.9),
 
     # 3. METAL
     _mat_entry("mat.stainless_steel", "Stainless Steel", "metal", [0.78, 0.81, 0.85], roughness=0.24, metallic=0.90, pattern="brushed", grain=0.03, normal_strength=0.8),
+    _mat_entry("mat.chrome", "Mirror Chrome", "metal", [0.90, 0.92, 0.95], roughness=0.08, metallic=0.98, pattern="smooth", grain=0.01, normal_strength=0.2),
     _mat_entry("mat.brushed_aluminum", "Brushed Aluminum", "metal", [0.72, 0.75, 0.79], roughness=0.34, metallic=0.85, pattern="brushed", grain=0.04, normal_strength=1.0),
     _mat_entry("mat.iron", "Cast Iron", "metal", [0.22, 0.24, 0.27], roughness=0.52, metallic=0.82, pattern="speckle", grain=0.06, normal_strength=2.0),
     _mat_entry("mat.copper", "Burnished Copper", "metal", [0.78, 0.45, 0.30], roughness=0.28, metallic=0.92, pattern="brushed", grain=0.03, normal_strength=0.8),
+    _mat_entry("mat.brass", "Satin Brass", "metal", [0.82, 0.66, 0.28], roughness=0.26, metallic=0.92, pattern="brushed", grain=0.03, normal_strength=0.7),
     _mat_entry("mat.gold", "Brushed Gold", "metal", [0.88, 0.72, 0.30], roughness=0.24, metallic=0.95, pattern="brushed", grain=0.025, normal_strength=0.7),
     _mat_entry("mat.painted_metal", "Powder-Coat Metal", "metal", [0.20, 0.36, 0.54], roughness=0.36, metallic=0.65, pattern="stucco", grain=0.02, normal_strength=0.5),
 
@@ -93,6 +98,8 @@ MATERIAL_LIBRARY: list[dict[str, Any]] = [
 
     # 5. FABRICS
     _mat_entry("mat.cotton", "Woven Cotton", "fabrics", [0.88, 0.86, 0.82], roughness=0.90, metallic=0.0, pattern="weave", grain=0.06, normal_strength=1.8),
+    _mat_entry("mat.linen", "Natural Linen", "fabrics", [0.84, 0.80, 0.73], roughness=0.88, metallic=0.0, pattern="weave", grain=0.08, normal_strength=2.0),
+    _mat_entry("mat.wool", "Textured Boucle Wool", "fabrics", [0.74, 0.72, 0.68], roughness=0.94, metallic=0.0, pattern="stucco", grain=0.10, normal_strength=2.3),
     _mat_entry("mat.leather", "Saddle Leather", "fabrics", [0.46, 0.25, 0.14], roughness=0.46, metallic=0.02, pattern="stucco", grain=0.06, normal_strength=1.6),
     _mat_entry("mat.velvet", "Deep Velvet", "fabrics", [0.26, 0.34, 0.52], roughness=0.82, metallic=0.0, pattern="smooth", grain=0.04, normal_strength=0.9),
     _mat_entry("mat.upholstery", "Slate Upholstery", "fabrics", [0.42, 0.46, 0.52], roughness=0.88, metallic=0.0, pattern="weave", grain=0.08, normal_strength=2.2),
@@ -100,9 +107,11 @@ MATERIAL_LIBRARY: list[dict[str, Any]] = [
 
     # 6. NATURAL
     _mat_entry("mat.grass", "Lawn Grass", "natural", [0.27, 0.53, 0.23], roughness=0.92, metallic=0.0, pattern="grass", grain=0.12, normal_strength=2.4),
+    _mat_entry("mat.foliage", "Broadleaf Foliage", "natural", [0.20, 0.48, 0.22], roughness=0.82, metallic=0.0, pattern="grass", grain=0.10, normal_strength=2.0),
     _mat_entry("mat.soil", "Rich Loam Soil", "natural", [0.32, 0.22, 0.15], roughness=0.95, metallic=0.0, pattern="speckle", grain=0.12, normal_strength=2.8),
     _mat_entry("mat.sand", "Coastal Sand", "natural", [0.84, 0.76, 0.58], roughness=0.88, metallic=0.0, pattern="stucco", grain=0.07, normal_strength=1.6),
     _mat_entry("mat.rock", "Weathered Rock", "natural", [0.48, 0.48, 0.50], roughness=0.90, metallic=0.02, pattern="block", grain=0.12, normal_strength=3.0),
+    _mat_entry("mat.water", "Clear Rippled Water", "natural", [0.16, 0.58, 0.80], roughness=0.08, metallic=0.08, opacity=0.68, pattern="smooth", grain=0.02, normal_strength=0.9),
     _mat_entry("mat.bark", "Tree Bark", "natural", [0.36, 0.24, 0.14], roughness=0.92, metallic=0.0, pattern="bark", grain=0.12, normal_strength=3.2),
 
     # 7. SOLID COLORS

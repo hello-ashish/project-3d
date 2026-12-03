@@ -224,10 +224,17 @@ STARTER_LIBRARY_CATALOG: list[dict[str, Any]] = [
     _item("arch.floor", "Floor Slab", "architecture", "floors", "Structural reinforced floor plate.", 4.4, 0.22, 3.4, asset_type="parametric", geometry_type="parametric", tags=["floor", "slab", "deck", "foundation"], popularity=90),
     _item("arch.roof", "Stepped Roof Section", "architecture", "roofs", "Two-tier cornice fascia and cap roof assembly.", 4.6, 0.45, 3.6, asset_type="parametric", geometry_type="parametric", tags=["roof", "fascia", "canopy"], popularity=84),
     _item("arch.door", "Door Frame & Leaf", "architecture", "doors", "Framed architectural entry door with hardware handle.", 1.0, 2.2, 0.16, asset_type="parametric", geometry_type="parametric", tags=["door", "entry", "frame"], popularity=92, variants=[
+        {"id": "single", "name": "Single Entry Door", "overrides": {"width": 1.0, "openingDirection": "inward_right"}},
+        {"id": "double", "name": "Double Entry Door", "overrides": {"width": 1.8, "openingDirection": "inward_right"}},
+        {"id": "sliding", "name": "Sliding Door", "overrides": {"width": 1.6, "openingDirection": "sliding"}},
         {"id": "oak", "name": "Warm Oak", "overrides": {"material": "wood"}},
         {"id": "graphite", "name": "Steel Matte", "overrides": {"material": "metal"}},
     ]),
-    _item("arch.window", "Window Frame", "architecture", "windows", "Multi-member architectural window assembly with central mullion and glass.", 1.6, 1.3, 0.14, asset_type="parametric", geometry_type="parametric", tags=["window", "glazing", "glass", "facade"], popularity=93),
+    _item("arch.window", "Window Frame", "architecture", "windows", "Multi-member architectural window assembly with central mullion and glass.", 1.6, 1.3, 0.14, asset_type="parametric", geometry_type="parametric", tags=["window", "glazing", "glass", "facade"], popularity=93, variants=[
+        {"id": "single", "name": "Single Pane Window", "overrides": {"width": 0.95, "paneArrangement": "single"}},
+        {"id": "double", "name": "Double Vertical Window", "overrides": {"width": 1.6, "paneArrangement": "double_vertical"}},
+        {"id": "wide", "name": "Wide Picture Window", "overrides": {"width": 2.4, "paneArrangement": "triple"}},
+    ]),
     _item("arch.column", "Structural Column", "architecture", "columns", "Plinth, shaft, and capital structural building column.", 0.40, 2.8, 0.40, asset_type="parametric", geometry_type="parametric", tags=["column", "pillar", "support"], popularity=78),
     _item("arch.beam", "Steel I-Beam", "architecture", "beams", "Structural wide-flange steel span beam.", 3.6, 0.34, 0.22, asset_type="parametric", geometry_type="parametric", tags=["beam", "girder", "steel"], popularity=70),
     _item("arch.stairs", "Staircase", "architecture", "stairs", "Multi-step architectural stair flight.", 1.2, 1.5, 2.2, asset_type="parametric", geometry_type="parametric", tags=["stairs", "steps", "staircase"], popularity=86),
@@ -240,7 +247,10 @@ STARTER_LIBRARY_CATALOG: list[dict[str, Any]] = [
     _item("arch.fence", "Cedar Garden Fence", "architecture", "fences", "Segmented exterior timber picket fence bay.", 2.2, 1.25, 0.10, asset_type="static_mesh", geometry_type="mesh_glb", tags=["fence", "outdoor", "yard"], popularity=69),
 
     # 3. FURNITURE — LIVING ROOM
-    _item("furn.sofa", "Modern Sofa", "furniture", "living_room", "Three-seat upholstered living room sofa with separate cushions and wood legs.", 2.1, 0.82, 0.92, asset_type="static_mesh", geometry_type="mesh_glb", tags=["sofa", "couch", "seating", "living"], popularity=96, variants=[
+    _item("furn.sofa", "Modern Sofa", "furniture", "living_room", "Three-seat upholstered living room sofa with separate cushions and wood legs.", 2.1, 0.82, 0.92, asset_type="parametric", geometry_type="parametric", tags=["sofa", "couch", "seating", "living"], popularity=96, variants=[
+        {"id": "two_seat", "name": "Two-Seat Loveseat", "overrides": {"width": 1.55, "depth": 0.88}},
+        {"id": "three_seat", "name": "Three-Seat Lounge", "overrides": {"width": 2.1, "depth": 0.92}},
+        {"id": "corner", "name": "Corner Deep Lounge", "overrides": {"width": 2.65, "depth": 1.25}},
         {"id": "slate_blue", "name": "Slate Blue", "overrides": {"colorRgb": [0.30, 0.42, 0.56]}},
         {"id": "warm_sand", "name": "Warm Sand", "overrides": {"colorRgb": [0.74, 0.68, 0.58]}},
         {"id": "charcoal", "name": "Charcoal Fabric", "overrides": {"colorRgb": [0.22, 0.24, 0.28]}},
@@ -252,15 +262,26 @@ STARTER_LIBRARY_CATALOG: list[dict[str, Any]] = [
     _item("furn.coffee_table", "Coffee Table", "furniture", "living_room", "Two-tier oak and steel coffee table for living spaces.", 1.2, 0.44, 0.68, asset_type="static_mesh", geometry_type="mesh_glb", tags=["table", "coffee", "living"], popularity=84),
     _item("furn.tv_cabinet", "TV Media Cabinet", "furniture", "living_room", "Low walnut media console cabinet with three storage fronts and brass feet.", 1.8, 0.54, 0.45, asset_type="static_mesh", geometry_type="mesh_glb", tags=["tv", "cabinet", "media", "console"], popularity=79),
     _item("furn.rug", "Living Area Rug", "furniture", "living_room", "Woven bordered low-pile living room area rug.", 2.4, 0.03, 1.7, asset_type="static_mesh", geometry_type="mesh_glb", tags=["rug", "carpet", "floor", "living"], popularity=76),
-    _item("furn.cabinet", "Credenza Cabinet", "furniture", "living_room", "Low-profile sideboard storage cabinet.", 1.4, 0.78, 0.46, asset_type="static_mesh", geometry_type="mesh_glb", tags=["cabinet", "sideboard", "storage"], popularity=68),
+    _item("furn.cabinet", "Credenza Cabinet", "furniture", "living_room", "Low-profile sideboard storage cabinet.", 1.4, 0.78, 0.46, asset_type="parametric", geometry_type="parametric", tags=["cabinet", "sideboard", "storage"], popularity=68, variants=[
+        {"id": "compact", "name": "Compact 1.0m", "overrides": {"width": 1.0, "height": 0.76, "depth": 0.42}},
+        {"id": "credenza", "name": "Standard 1.4m", "overrides": {"width": 1.4, "height": 0.78, "depth": 0.46}},
+        {"id": "tall", "name": "Tall Storage", "overrides": {"width": 1.2, "height": 1.85, "depth": 0.48}},
+    ]),
 
     # 3B. FURNITURE — DINING & OUTDOOR
-    _item("furn.chair", "Accent Chair", "furniture", "dining_room", "Upholstered accent studio chair with timber legs and padded seat.", 0.56, 0.84, 0.56, asset_type="static_mesh", geometry_type="mesh_glb", tags=["chair", "seat", "dining", "studio"], popularity=94, variants=[
+    _item("furn.chair", "Accent Chair", "furniture", "dining_room", "Upholstered accent studio chair with timber legs and padded seat.", 0.56, 0.84, 0.56, asset_type="parametric", geometry_type="parametric", tags=["chair", "seat", "dining", "studio"], popularity=94, variants=[
+        {"id": "black", "name": "Charcoal Black", "overrides": {"colorRgb": [0.16, 0.18, 0.21]}},
+        {"id": "white", "name": "Studio White", "overrides": {"colorRgb": [0.92, 0.92, 0.90]}},
+        {"id": "wood", "name": "Warm Timber", "overrides": {"colorRgb": [0.64, 0.44, 0.24]}},
         {"id": "navy", "name": "Nordic Blue", "overrides": {"colorRgb": [0.28, 0.40, 0.54]}},
         {"id": "olive", "name": "Sage Green", "overrides": {"colorRgb": [0.34, 0.48, 0.36]}},
     ]),
     _item("furn.dining_chair", "Slatted Dining Chair", "furniture", "kitchen", "Natural ash dining chair with slatted wooden backrest.", 0.48, 0.90, 0.50, asset_type="static_mesh", geometry_type="mesh_glb", tags=["chair", "dining", "kitchen", "wood"], popularity=82),
-    _item("furn.table", "Dining Table", "furniture", "kitchen", "Four-leg timber & steel dining table.", 1.8, 0.75, 0.95, asset_type="static_mesh", geometry_type="mesh_glb", tags=["table", "dining", "kitchen", "wood"], popularity=87),
+    _item("furn.table", "Dining Table", "furniture", "kitchen", "Four-leg timber & steel dining table.", 1.8, 0.75, 0.95, asset_type="parametric", geometry_type="parametric", tags=["table", "dining", "kitchen", "wood"], popularity=87, variants=[
+        {"id": "bistro", "name": "Compact 1.2m", "overrides": {"width": 1.2, "depth": 0.8}},
+        {"id": "dining_6", "name": "6-Seat 1.8m", "overrides": {"width": 1.8, "depth": 0.95}},
+        {"id": "banquet", "name": "Large 2.4m", "overrides": {"width": 2.4, "depth": 1.05}},
+    ]),
     _item("furn.outdoor_bench", "Garden Bench", "furniture", "outdoor_furniture", "Slatted teak outdoor park/patio bench.", 1.6, 0.84, 0.62, asset_type="static_mesh", geometry_type="mesh_glb", tags=["bench", "patio", "outdoor"], popularity=66),
 
     # 3C. FURNITURE — BEDROOM
@@ -279,9 +300,9 @@ STARTER_LIBRARY_CATALOG: list[dict[str, Any]] = [
     _item("furn.bathroom_cabinet", "Bathroom Vanity Cabinet", "furniture", "bathroom", "Wall/floor vanity cabinet with integrated mirror front.", 0.85, 1.65, 0.44, asset_type="static_mesh", geometry_type="mesh_glb", tags=["bathroom", "cabinet", "vanity"], popularity=71),
 
     # 3E. FURNITURE — OFFICE
-    _item("furn.desk", "Studio Office Desk", "furniture", "office", "Workstation desk with side pedestal drawer block.", 1.5, 0.75, 0.75, asset_type="static_mesh", geometry_type="mesh_glb", tags=["desk", "workstation", "office"], popularity=83),
+    _item("furn.desk", "Studio Office Desk", "furniture", "office", "Workstation desk with side pedestal drawer block.", 1.5, 0.75, 0.75, asset_type="parametric", geometry_type="parametric", tags=["desk", "workstation", "office"], popularity=83),
     _item("furn.office_chair", "Ergonomic Office Chair", "furniture", "office", "Swivel task chair with rolling base, armrest, and mesh backrest.", 0.64, 1.05, 0.64, asset_type="static_mesh", geometry_type="mesh_glb", tags=["chair", "office", "ergonomic", "swivel"], popularity=88),
-    _item("furn.shelves", "Open Bookshelf", "furniture", "office", "Four-tier open shelving unit for office or living room.", 0.95, 1.85, 0.36, asset_type="static_mesh", geometry_type="mesh_glb", tags=["shelf", "bookshelf", "office", "living"], popularity=76),
+    _item("furn.shelves", "Open Bookshelf", "furniture", "office", "Four-tier open shelving unit for office or living room.", 0.95, 1.85, 0.36, asset_type="parametric", geometry_type="parametric", tags=["shelf", "bookshelf", "office", "living"], popularity=76),
     _item("furn.filing_cabinet", "Filing Cabinet", "furniture", "office", "Three-drawer vertical powder-coated steel office filing cabinet.", 0.48, 1.06, 0.60, asset_type="static_mesh", geometry_type="mesh_glb", tags=["filing", "cabinet", "office", "storage"], popularity=65),
 
     # 4. HOUSEHOLD & APPLIANCES / BATHROOM FIXTURES
@@ -303,7 +324,7 @@ STARTER_LIBRARY_CATALOG: list[dict[str, Any]] = [
 
     # 5. MACHINES
     _item("mach.gear", "Spur Gear", "machines", "gears", "12-tooth machined steel mechanical drive gear.", 0.72, 0.18, 0.72, asset_type="static_mesh", geometry_type="mesh_glb", tags=["gear", "cog", "mechanical", "machine"], popularity=73, extra_params={"teeth": 12}),
-    _item("mach.pipe", "Flanged Pipe Section", "machines", "piping", "Industrial copper pipe segment with bolted end flanges.", 0.42, 1.5, 0.42, asset_type="static_mesh", geometry_type="mesh_glb", tags=["pipe", "conduit", "plumbing", "flange"], popularity=67),
+    _item("mach.pipe", "Flanged Pipe Section", "machines", "piping", "Industrial copper pipe segment with bolted end flanges.", 0.42, 1.5, 0.42, asset_type="parametric", geometry_type="parametric", tags=["pipe", "conduit", "plumbing", "flange"], popularity=67),
     _item("mach.industrial_frame", "Industrial Safety Frame", "machines", "frames", "Four-post structural gantry bay frame.", 2.2, 2.2, 1.8, asset_type="static_mesh", geometry_type="mesh_glb", tags=["frame", "gantry", "machine", "rack"], popularity=69),
     _item("mach.motor", "Electric Drive Motor", "machines", "components", "Mounted cylindrical industrial motor with top drive shaft.", 0.65, 0.85, 0.65, asset_type="static_mesh", geometry_type="mesh_glb", tags=["motor", "engine", "actuator"], popularity=68),
     _item("mach.industrial_fan", "Industrial Exhaust Fan", "machines", "components", "Heavy shroud industrial ventilation fan with high-visibility blades.", 0.95, 1.05, 0.52, asset_type="static_mesh", geometry_type="mesh_glb", tags=["fan", "exhaust", "hvac", "machine"], popularity=65),

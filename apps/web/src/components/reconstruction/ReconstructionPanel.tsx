@@ -27,6 +27,7 @@ import {
 import { Badge, Button, Panel, ProgressBar, Spinner } from "@/components/ui";
 import {
   ApiClientError,
+  downloadAuthenticatedFile,
   fetchReconstructionLogs,
   getReconstructionArtifactUrl,
   getReconstructionEventsUrl,
@@ -827,7 +828,7 @@ export function ReconstructionPanel({
 
                   {/* Error Detail */}
                   {(activeJob.errorMessage || activeRun?.errorDetail) && (
-                    <div className="rounded-starkMd border border-stark-fault/50 bg-stark-fault/10 p-3 font-mono text-[11px] text-red-200 whitespace-pre-wrap">
+                    <div className="rounded-starkMd border border-stark-fault/50 bg-stark-fault/10 p-3 font-mono text-[11px] text-stark-fault whitespace-pre-wrap">
                       {activeJob.errorMessage || activeRun?.errorDetail}
                     </div>
                   )}
@@ -971,18 +972,31 @@ export function ReconstructionPanel({
                         )
                           .filter(([, , key]) => Boolean(key))
                           .map(([artifactName, label]) => (
-                            <a
+                            <button
                               key={artifactName}
-                              href={getReconstructionArtifactUrl(
-                                projectId,
-                                activeJob!.id,
-                                artifactName
-                              )}
+                              type="button"
+                              onClick={async () => {
+                                setFormError(null);
+                                try {
+                                  await downloadAuthenticatedFile(
+                                    getReconstructionArtifactUrl(
+                                      projectId,
+                                      activeJob!.id,
+                                      artifactName
+                                    ),
+                                    label
+                                  );
+                                } catch (err) {
+                                  setFormError(
+                                    err instanceof Error ? err.message : `Failed to download ${label}`
+                                  );
+                                }
+                              }}
                               className="inline-flex items-center gap-1.5 border border-stark-borderStrong bg-stark-panel px-2.5 py-1 text-[11px] text-stark-text hover:border-stark-accent hover:text-stark-accent"
                             >
                               <Download className="h-3 w-3" />
                               <span>{label}</span>
-                            </a>
+                            </button>
                           ))}
                       </div>
                     </div>

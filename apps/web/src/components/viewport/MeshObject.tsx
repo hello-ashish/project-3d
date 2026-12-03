@@ -49,7 +49,9 @@ export const MeshObject = memo(function MeshObject({
   const viewingMode = useWorkspaceStore((s) => s.viewingMode);
   const viewportAppearance = useWorkspaceStore((s) => s.viewportAppearance);
   const hasPendingPlacement = useWorkspaceStore((s) => Boolean(s.pendingPlacementAsset));
+  const draggedMaterialPreview = useWorkspaceStore((s) => s.draggedMaterialPreview);
   const setNodeMaterialMeta = useWorkspaceStore((s) => s.setNodeMaterialMeta);
+  const isDropPreviewHovered = draggedMaterialPreview?.nodeId === nodeId;
 
   const [plyMesh, setPlyMesh] = useState<LoadedPlyResult | null>(null);
   const [glbGroup, setGlbGroup] = useState<THREE.Group | null>(null);
@@ -244,6 +246,10 @@ export const MeshObject = memo(function MeshObject({
         materialOverrides.opacity !== undefined ||
         materialOverrides.emissiveHex !== undefined ||
         materialOverrides.emissiveIntensity !== undefined ||
+        materialOverrides.normalScale !== undefined ||
+        materialOverrides.aoIntensity !== undefined ||
+        materialOverrides.doubleSided !== undefined ||
+        materialOverrides.customTextures !== undefined ||
         materialOverrides.uvScale !== undefined ||
         materialOverrides.uvRotationDeg !== undefined ||
         materialOverrides.uvOffset !== undefined ||
@@ -254,7 +260,8 @@ export const MeshObject = memo(function MeshObject({
 
     const textureAssignments: Array<{
       mat: THREE.MeshStandardMaterial;
-      materialId: string;
+      materialId: string | null;
+      customTextures: Record<string, string>;
       ov: Record<string, unknown>;
     }> = [];
 
@@ -326,12 +333,20 @@ export const MeshObject = memo(function MeshObject({
         if (ov && viewportAppearance !== "sketch_3d" && viewportAppearance !== "wireframe") {
           const hex = typeof ov.baseColorHex === "string" ? ov.baseColorHex : null;
           const rgb = Array.isArray(ov.baseColorRgb) ? ov.baseColorRgb : null;
-          if (ov.materialId && ov.useTextures !== false) {
+          const customTexMap =
+            ov.customTextures && typeof ov.customTextures === "object"
+              ? (ov.customTextures as Record<string, string>)
+              : {};
+          const hasAnyCustomTex = Object.values(customTexMap).some(
+            (v) => typeof v === "string" && v.length > 0
+          );
+          if ((ov.materialId || hasAnyCustomTex) && ov.useTextures !== false) {
             // Albedo map carries base tint, keep white or slight tint multiplier
             mat.color.set(hex ?? "#ffffff");
             textureAssignments.push({
               mat,
-              materialId: String(ov.materialId),
+              materialId: ov.materialId ? String(ov.materialId) : null,
+              customTextures: customTexMap,
               ov,
             });
           } else if (hex) {
@@ -350,11 +365,57 @@ export const MeshObject = memo(function MeshObject({
             mat.opacity = op;
             mat.transparent = op < 0.99;
           }
+          if (typeof ov.normalScale === "number" && mat.normalScale) {
+            const ns = Math.max(0, Math.min(4.0, ov.normalScale));
+            mat.normalScale.set(ns, ns);
+          }
+          if (typeof ov.aoIntensity === "number") {
+            mat.aoMapIntensity = Math.max(0, Math.min(2.0, ov.aoIntensity));
+          }
           if (typeof ov.emissiveHex === "string" && mat.emissive) {
             mat.emissive.set(ov.emissiveHex);
           }
           if (typeof ov.emissiveIntensity === "number") {
             mat.emissiveIntensity = Math.max(0, ov.emissiveIntensity);
+          }
+          if (Array.isArray(ov.layers)) {
+            for (const layer of ov.layers) {
+              if (!layer || typeof layer !== "object" || layer.enabled === false) {
+                continue;
+              }
+              const w = Math.max(
+                0,
+                Math.min(1, Number((layer as { blendWeight?: number }).blendWeight ?? 0.5))
+              );
+              if (typeof (layer as { colorHex?: string }).colorHex === "string") {
+                mat.color.lerp(
+                  new THREE.Color(String((layer as { colorHex?: string }).colorHex)),
+                  w
+                );
+              }
+              if (typeof (layer as { roughness?: number }).roughness === "number") {
+                const targetR = Math.max(
+                  0.02,
+                  Math.min(1.0, Number((layer as { roughness?: number }).roughness))
+                );
+                mat.roughness = mat.roughness * (1 - w) + targetR * w;
+              }
+              if (typeof (layer as { metallic?: number }).metallic === "number") {
+                const targetM = Math.max(
+                  0.0,
+                  Math.min(1.0, Number((layer as { metallic?: number }).metallic))
+                );
+                mat.metalness = mat.metalness * (1 - w) + targetM * w;
+              }
+              if (typeof (layer as { opacity?: number }).opacity === "number") {
+                const targetO = Math.max(
+                  0.05,
+                  Math.min(1.0, Number((layer as { opacity?: number }).opacity))
+                );
+                mat.opacity = mat.opacity * (1 - w) + targetO * w;
+                mat.transparent = mat.opacity < 0.99;
+              }
+            }
           }
           mat.vertexColors = false;
         }
@@ -386,7 +447,10 @@ export const MeshObject = memo(function MeshObject({
           if (mat.emissive) mat.emissive.set("#082f49");
         }
 
-        if (isSelected && mat.emissive && viewportAppearance !== "sketch_3d") {
+        if (isDropPreviewHovered && mat.emissive && viewportAppearance !== "sketch_3d") {
+          mat.emissive.set("#22d3ee");
+          mat.emissiveIntensity = 0.55;
+        } else if (isSelected && mat.emissive && viewportAppearance !== "sketch_3d") {
           if (!ov || !ov.emissiveIntensity || Number(ov.emissiveIntensity) === 0) {
             mat.emissive.set("#0ea5e9");
             mat.emissiveIntensity = 0.35;
@@ -403,7 +467,7 @@ export const MeshObject = memo(function MeshObject({
           viewportAppearance === "wireframe";
         mat.wireframe = effectiveWireframe;
         mat.visible = forceSolidSurface || meshRenderMode !== "vertices";
-        mat.side = THREE.DoubleSide;
+        mat.side = ov?.doubleSided === false ? THREE.FrontSide : THREE.DoubleSide;
         mat.clippingPlanes = clippingPlanes ?? [];
         mat.needsUpdate = true;
       }
@@ -437,10 +501,30 @@ export const MeshObject = memo(function MeshObject({
                 : undefined,
           };
           const [albedo, normal, rough, ao] = await Promise.all([
-            createConfiguredMaterialTexture(item.materialId, "albedo", uvCfg),
-            createConfiguredMaterialTexture(item.materialId, "normal", uvCfg),
-            createConfiguredMaterialTexture(item.materialId, "roughness", uvCfg),
-            createConfiguredMaterialTexture(item.materialId, "ao", uvCfg),
+            createConfiguredMaterialTexture(
+              item.materialId,
+              "albedo",
+              uvCfg,
+              item.customTextures.albedo ?? null
+            ),
+            createConfiguredMaterialTexture(
+              item.materialId,
+              "normal",
+              uvCfg,
+              item.customTextures.normal ?? null
+            ),
+            createConfiguredMaterialTexture(
+              item.materialId,
+              "roughness",
+              uvCfg,
+              item.customTextures.roughness ?? null
+            ),
+            createConfiguredMaterialTexture(
+              item.materialId,
+              "ao",
+              uvCfg,
+              item.customTextures.ao ?? null
+            ),
           ]);
           if (matOverrideSeqRef.current !== reqSeq) {
             albedo?.dispose();
@@ -484,6 +568,7 @@ export const MeshObject = memo(function MeshObject({
     viewportAppearance,
     viewingMode,
     isSelected,
+    isDropPreviewHovered,
     clippingPlanes,
     materialOverrides,
   ]);

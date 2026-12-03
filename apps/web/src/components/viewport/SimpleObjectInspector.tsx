@@ -13,12 +13,15 @@ import {
   Download,
   Eye,
   EyeOff,
+  FolderMinus,
   Grid3x3,
   Layers,
   LayoutTemplate,
   Lock,
   Magnet,
   Maximize2,
+  RefreshCw,
+  RotateCcw,
   RotateCw,
   Ruler,
   Sliders,
@@ -30,10 +33,15 @@ import * as THREE from "three";
 
 import { formatUnitShort } from "@/components/projects/project-meta";
 import { Badge, Button } from "@/components/ui";
-import { getNodeExportUrl, type ExportModelFormat } from "@/lib/api";
+import {
+  downloadAuthenticatedFile,
+  getNodeExportUrl,
+  type ExportModelFormat,
+} from "@/lib/api";
 import {
   useDeleteSceneNodeMutation,
   useDuplicateSceneNodeMutation,
+  useUngroupSceneNodeMutation,
   useUpdateNodeParametersMutation,
   useUpdateSceneNodeMutation,
 } from "@/lib/queries";
@@ -46,6 +54,7 @@ import {
 } from "./manipulation-math";
 import { computeLiveFloorAlignedTranslation } from "./spatial-data";
 import { MaterialInspectorSection } from "./MaterialInspectorSection";
+import { ComponentInstanceCard } from "./ComponentInstanceCard";
 import { ParametricObjectInspector } from "./ParametricObjectInspector";
 
 function quatToYawPitchRollDeg(q: {
@@ -119,6 +128,7 @@ export function SimpleObjectInspector({
     setLeftTab,
     setRightTab,
     setSelectedNodeId,
+    setReplaceTargetNodeId,
     setSaveAsAssetModalOpen,
     setSaveStatus,
   } = useWorkspaceStore();
@@ -127,6 +137,7 @@ export function SimpleObjectInspector({
   const updateParamsMutation = useUpdateNodeParametersMutation(projectId);
   const duplicateNodeMutation = useDuplicateSceneNodeMutation(projectId);
   const deleteNodeMutation = useDeleteSceneNodeMutation(projectId);
+  const ungroupNodeMutation = useUngroupSceneNodeMutation(projectId);
 
   const [nodeName, setNodeName] = useState("");
   const [dimW, setDimW] = useState("1");
@@ -410,6 +421,42 @@ export function SimpleObjectInspector({
     }
   };
 
+  const commitTransformSectionReset = async (
+    patch: Partial<{
+      translation: { x: number; y: number; z: number };
+      rotation: { x: number; y: number; z: number; w: number };
+      scale: { x: number; y: number; z: number };
+    }>,
+    errorMessage: string
+  ) => {
+    if (selectedNode.locked) return;
+    setSaveStatus("saving");
+    try {
+      await updateNodeMutation.mutateAsync({
+        nodeId: selectedNode.id,
+        input: {
+          transform: {
+            translation:
+              patch.translation ??
+              selectedNode.transform?.translation ?? { x: 0, y: 0, z: 0 },
+            rotation:
+              patch.rotation ??
+              selectedNode.transform?.rotation ?? { x: 0, y: 0, z: 0, w: 1 },
+            scale:
+              patch.scale ??
+              selectedNode.transform?.scale ?? { x: 1, y: 1, z: 1 },
+          },
+        },
+      });
+      setSaveStatus("saved");
+    } catch (err) {
+      setSaveStatus(
+        "save_failed",
+        err instanceof Error ? err.message : errorMessage
+      );
+    }
+  };
+
   const handleApplyTransform = async (e?: FormEvent) => {
     if (e) e.preventDefault();
     if (selectedNode.locked) return;
@@ -615,7 +662,7 @@ export function SimpleObjectInspector({
                 input: { visible: !selectedNode.visible },
               })
             }
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-starkSm border border-stark-border bg-stark-surface py-1 text-[11px] text-stark-muted hover:text-stark-text"
+            className="inline-flex flex-1 items-center justify-center gap-1 rounded-starkSm border border-stark-border bg-stark-surface py-1 text-[11px] text-stark-muted hover:text-stark-text"
           >
             {selectedNode.visible ? (
               <>
@@ -629,13 +676,67 @@ export function SimpleObjectInspector({
               </>
             )}
           </button>
+          {!selectedNode.locked && (
+            <button
+              type="button"
+              title="Reset Position, Rotation & Scale (Alt+R)"
+              onClick={async () => {
+                setSaveStatus("saving");
+                try {
+                  const resetY = Number((dims.height * 0.5).toFixed(4));
+                  await updateNodeMutation.mutateAsync({
+                    nodeId: selectedNode.id,
+                    input: {
+                      transform: {
+                        translation: { x: 0, y: resetY, z: 0 },
+                        rotation: { x: 0, y: 0, z: 0, w: 1 },
+                        scale: { x: 1, y: 1, z: 1 },
+                      },
+                    },
+                  });
+                  setSaveStatus("saved");
+                } catch {
+                  setSaveStatus("save_failed", "Reset transform failed");
+                }
+              }}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-starkSm border border-stark-border bg-stark-surface py-1 text-[11px] text-stark-muted hover:border-stark-accent hover:text-stark-text"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Reset</span>
+            </button>
+          )}
+          {!selectedNode.locked && selectedNode.nodeType === "mesh" && (
+            <button
+              type="button"
+              title="Replace selected object with another catalog element"
+              onClick={() => setReplaceTargetNodeId(selectedNode.id)}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-starkSm border border-stark-border bg-stark-surface py-1 text-[11px] text-stark-accent hover:border-stark-accent"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Replace</span>
+            </button>
+          )}
+          {!selectedNode.locked && selectedNode.nodeType === "group" && (
+            <button
+              type="button"
+              disabled={ungroupNodeMutation.isPending}
+              onClick={async () => {
+                await ungroupNodeMutation.mutateAsync(selectedNode.id);
+                setSelectedNodeId(null);
+              }}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-starkSm border border-stark-border bg-stark-surface py-1 text-[11px] text-stark-muted hover:border-stark-accent hover:text-stark-text"
+            >
+              <FolderMinus className="h-3 w-3" />
+              <span>Ungroup</span>
+            </button>
+          )}
           {(selectedNode.nodeType === "mesh" ||
             selectedNode.nodeType === "group" ||
             Boolean(selectedNode.representationId)) && (
             <button
               type="button"
               onClick={() => setSaveAsAssetModalOpen(true)}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-starkSm border border-cyan-500/40 bg-cyan-500/10 py-1 text-[11px] font-medium text-cyan-300 hover:bg-cyan-500/20"
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-starkSm border border-cyan-500/40 bg-cyan-500/10 py-1 text-[11px] font-medium text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
             >
               <BookmarkPlus className="h-3 w-3" />
               <span>Save Asset</span>
@@ -663,17 +764,34 @@ export function SimpleObjectInspector({
                 : ""}
             </span>
           </span>
-          <button
-            type="button"
-            onClick={() => setResizeAspectLock(!resizeAspectLock)}
-            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-              resizeAspectLock
-                ? "bg-stark-accentMuted text-stark-accent"
-                : "text-stark-dim hover:text-stark-text"
-            }`}
-          >
-            {resizeAspectLock ? "Aspect Locked" : "Free Resize"}
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setResizeAspectLock(!resizeAspectLock)}
+              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                resizeAspectLock
+                  ? "bg-stark-accentMuted text-stark-accent"
+                  : "text-stark-dim hover:text-stark-text"
+              }`}
+            >
+              {resizeAspectLock ? "Aspect Locked" : "Free Resize"}
+            </button>
+            {!selectedNode.locked && (
+              <button
+                type="button"
+                title="Reset scale to 1.0"
+                onClick={() =>
+                  void commitTransformSectionReset(
+                    { scale: { x: 1, y: 1, z: 1 } },
+                    "Reset size failed"
+                  )
+                }
+                className="rounded border border-stark-border bg-stark-surface px-1.5 py-0.5 text-[10px] text-stark-dim hover:border-stark-accent hover:text-stark-text"
+              >
+                Reset Size
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5">
@@ -755,6 +873,7 @@ export function SimpleObjectInspector({
               className="rounded border border-stark-border bg-stark-surface px-1.5 py-0.5 text-[10px] text-stark-muted"
             >
               <option value={0}>Rot Snap: Off</option>
+              <option value={1}>Snap: 1°</option>
               <option value={5}>Snap: 5°</option>
               <option value={15}>Snap: 15°</option>
               <option value={45}>Snap: 45°</option>
@@ -764,7 +883,24 @@ export function SimpleObjectInspector({
         </div>
 
         <div>
-          <div className="mb-1 text-[10px] text-stark-dim">Position ({unitShort})</div>
+          <div className="mb-1 flex items-center justify-between text-[10px] text-stark-dim">
+            <span>Position ({unitShort})</span>
+            {!selectedNode.locked && (
+              <button
+                type="button"
+                title="Reset position to origin on floor"
+                onClick={() =>
+                  void commitTransformSectionReset(
+                    { translation: { x: 0, y: Number((dims.height * 0.5).toFixed(4)), z: 0 } },
+                    "Reset position failed"
+                  )
+                }
+                className="text-[10px] text-stark-dim hover:text-stark-accent"
+              >
+                Reset Pos
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-3 gap-1.5">
             {[
               { label: "X", color: "text-rose-400", val: posX, set: setPosX },
@@ -792,7 +928,24 @@ export function SimpleObjectInspector({
         </div>
 
         <div>
-          <div className="mb-1 text-[10px] text-stark-dim">Rotation (degrees)</div>
+          <div className="mb-1 flex items-center justify-between text-[10px] text-stark-dim">
+            <span>Rotation (degrees)</span>
+            {!selectedNode.locked && (
+              <button
+                type="button"
+                title="Reset rotation to 0°"
+                onClick={() =>
+                  void commitTransformSectionReset(
+                    { rotation: { x: 0, y: 0, z: 0, w: 1 } },
+                    "Reset rotation failed"
+                  )
+                }
+                className="text-[10px] text-stark-dim hover:text-stark-accent"
+              >
+                Reset Rot
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-3 gap-1.5">
             {[
               { label: "X°", val: rotX, set: setRotX },
@@ -831,6 +984,15 @@ export function SimpleObjectInspector({
       {/* 4. Material / Appearance */}
       {(selectedNode.nodeType === "mesh" || Boolean(selectedNode.representationId)) && (
         <MaterialInspectorSection projectId={projectId} node={selectedNode} />
+      )}
+
+      {/* 4b. Reusable Component Instances */}
+      {selectedNode.assetDefinitionId && (
+        <ComponentInstanceCard
+          projectId={projectId}
+          node={selectedNode}
+          nodes={nodes}
+        />
       )}
 
       {/* 5. Parametric Doors / Windows / Rich Params when applicable */}
@@ -890,14 +1052,26 @@ export function SimpleObjectInspector({
                 <div className="grid grid-cols-5 gap-1">
                   {(["glb", "gltf", "obj", "stl", "ply"] as ExportModelFormat[]).map(
                     (fmt) => (
-                      <a
+                      <button
                         key={fmt}
-                        href={getNodeExportUrl(projectId, selectedNode.id, fmt)}
-                        download
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await downloadAuthenticatedFile(
+                              getNodeExportUrl(projectId, selectedNode.id, fmt),
+                              `${(selectedNode.name || "object").replace(/[^a-z0-9._-]+/gi, "_")}.${fmt}`
+                            );
+                          } catch (err) {
+                            setSaveStatus(
+                              "save_failed",
+                              err instanceof Error ? err.message : "Export download failed"
+                            );
+                          }
+                        }}
                         className="rounded border border-stark-borderStrong bg-stark-surface py-1 text-center text-[9px] uppercase text-stark-muted hover:border-stark-accent hover:text-stark-accent"
                       >
                         {fmt}
-                      </a>
+                      </button>
                     )
                   )}
                 </div>

@@ -332,6 +332,21 @@ PARAMETRIC_DEFINITIONS: dict[str, dict[str, Any]] = {
             _field("material", "Material", "enum", "concrete", unit=None, options=MATERIAL_OPTION_LIST, affects_geometry=False),
         ],
     },
+    "arch.ceiling": {
+        "name": "Ceiling Slab",
+        "assetType": "parametric",
+        "category": "architecture",
+        "subcategory": "floors",
+        "description": "Parametric interior ceiling slab.",
+        "defaults": {"length": 4.4, "width": 3.4, "thickness": 0.16, "elevation": 2.8, "material": "painted_wall"},
+        "schema": [
+            _field("length", "Length (X)", "number", 4.4, min_val=0.2, max_val=80.0, step=0.1),
+            _field("width", "Width (Z)", "number", 3.4, min_val=0.2, max_val=80.0, step=0.1),
+            _field("thickness", "Thickness", "number", 0.16, min_val=0.04, max_val=2.0, step=0.02),
+            _field("elevation", "Elevation", "number", 2.8, min_val=-20.0, max_val=50.0, step=0.05),
+            _field("material", "Material", "enum", "painted_wall", unit=None, options=MATERIAL_OPTION_LIST, affects_geometry=False),
+        ],
+    },
     "arch.roof": {
         "name": "Parametric Roof",
         "assetType": "parametric",
@@ -439,7 +454,288 @@ PARAMETRIC_DEFINITIONS: dict[str, dict[str, Any]] = {
             _field("material", "Material", "enum", "metal", unit=None, options=MATERIAL_OPTION_LIST, affects_geometry=False),
         ],
     },
+    "furn.sofa": {
+        "name": "Modern Sofa",
+        "assetType": "parametric",
+        "category": "furniture",
+        "subcategory": "living_room",
+        "description": "Parametric upholstered sofa with adjustable width, height, and seat depth.",
+        "defaults": {"width": 2.1, "height": 0.82, "depth": 0.92},
+        "schema": [
+            _field("width", "Width", "number", 2.1, min_val=0.9, max_val=5.0, step=0.05),
+            _field("height", "Height", "number", 0.82, min_val=0.55, max_val=1.4, step=0.02),
+            _field("depth", "Depth", "number", 0.92, min_val=0.6, max_val=2.0, step=0.02),
+        ],
+    },
+    "furn.chair": {
+        "name": "Accent Chair",
+        "assetType": "parametric",
+        "category": "furniture",
+        "subcategory": "dining_room",
+        "description": "Parametric studio accent chair with editable width, seat height, and depth.",
+        "defaults": {"width": 0.56, "height": 0.84, "depth": 0.56},
+        "schema": [
+            _field("width", "Width", "number", 0.56, min_val=0.35, max_val=1.5, step=0.02),
+            _field("height", "Height", "number", 0.84, min_val=0.5, max_val=1.5, step=0.02),
+            _field("depth", "Depth", "number", 0.56, min_val=0.35, max_val=1.4, step=0.02),
+        ],
+    },
+    "furn.table": {
+        "name": "Dining Table",
+        "assetType": "parametric",
+        "category": "furniture",
+        "subcategory": "kitchen",
+        "description": "Parametric timber and steel table with editable top dimensions and table height.",
+        "defaults": {"width": 1.8, "height": 0.75, "depth": 0.95},
+        "schema": [
+            _field("width", "Width", "number", 1.8, min_val=0.5, max_val=5.0, step=0.05),
+            _field("height", "Height", "number", 0.75, min_val=0.35, max_val=1.3, step=0.02),
+            _field("depth", "Depth", "number", 0.95, min_val=0.45, max_val=2.5, step=0.05),
+        ],
+    },
+    "furn.desk": {
+        "name": "Studio Office Desk",
+        "assetType": "parametric",
+        "category": "furniture",
+        "subcategory": "office",
+        "description": "Parametric workstation desk with side pedestal drawers.",
+        "defaults": {"width": 1.5, "height": 0.75, "depth": 0.75},
+        "schema": [
+            _field("width", "Width", "number", 1.5, min_val=0.7, max_val=4.0, step=0.05),
+            _field("height", "Height", "number", 0.75, min_val=0.5, max_val=1.3, step=0.02),
+            _field("depth", "Depth", "number", 0.75, min_val=0.45, max_val=1.6, step=0.05),
+        ],
+    },
+    "furn.cabinet": {
+        "name": "Credenza Cabinet",
+        "assetType": "parametric",
+        "category": "furniture",
+        "subcategory": "living_room",
+        "description": "Parametric storage cabinet with configurable width, height, and depth.",
+        "defaults": {"width": 1.4, "height": 0.78, "depth": 0.46},
+        "schema": [
+            _field("width", "Width", "number", 1.4, min_val=0.4, max_val=4.5, step=0.05),
+            _field("height", "Height", "number", 0.78, min_val=0.35, max_val=2.8, step=0.05),
+            _field("depth", "Depth", "number", 0.46, min_val=0.25, max_val=1.2, step=0.02),
+        ],
+    },
+    "furn.shelves": {
+        "name": "Open Bookshelf",
+        "assetType": "parametric",
+        "category": "furniture",
+        "subcategory": "office",
+        "description": "Parametric open bookshelf with configurable shelf count and overall dimensions.",
+        "defaults": {"width": 0.95, "height": 1.85, "depth": 0.36, "shelfCount": 4},
+        "schema": [
+            _field("width", "Width", "number", 0.95, min_val=0.4, max_val=3.5, step=0.05),
+            _field("height", "Height", "number", 1.85, min_val=0.5, max_val=3.6, step=0.05),
+            _field("depth", "Depth", "number", 0.36, min_val=0.2, max_val=1.0, step=0.02),
+            _field("shelfCount", "Shelf Count", "integer", 4, min_val=2, max_val=8, step=1, unit=None),
+        ],
+    },
+    "mach.pipe": {
+        "name": "Flanged Pipe Section",
+        "assetType": "parametric",
+        "category": "machines",
+        "subcategory": "piping",
+        "description": "Parametric industrial flanged pipe controlled by diameter and segment length.",
+        "defaults": {"diameter": 0.36, "length": 1.5},
+        "schema": [
+            _field("diameter", "Pipe Diameter", "number", 0.36, min_val=0.08, max_val=2.0, step=0.02),
+            _field("length", "Pipe Length", "number", 1.5, min_val=0.3, max_val=12.0, step=0.1),
+        ],
+    },
 }
+
+
+def _segments_intersect_2d(
+    a1: tuple[float, float],
+    a2: tuple[float, float],
+    b1: tuple[float, float],
+    b2: tuple[float, float],
+) -> bool:
+    def _orient(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    o1 = _orient(a1, a2, b1)
+    o2 = _orient(a1, a2, b2)
+    o3 = _orient(b1, b2, a1)
+    o4 = _orient(b1, b2, a2)
+    return (o1 * o2 < -1e-9) and (o3 * o4 < -1e-9)
+
+
+def validate_polygon_boundary_2d(raw_pts: Any) -> list[tuple[float, float]]:
+    if not isinstance(raw_pts, list) or len(raw_pts) < 3:
+        raise AppError(
+            "Polygon room boundary requires at least 3 vertices.",
+            code="INVALID_ROOM_BOUNDARY",
+            status_code=422,
+        )
+    pts: list[tuple[float, float]] = []
+    for idx, p in enumerate(raw_pts):
+        if isinstance(p, dict) and "x" in p and "z" in p:
+            fx, fz = float(p["x"]), float(p["z"])
+        elif isinstance(p, (list, tuple)) and len(p) >= 2:
+            fx, fz = float(p[0]), float(p[1])
+        else:
+            raise AppError(
+                f"Polygon vertex #{idx + 1} must be [x, z] or {{x, z}}.",
+                code="INVALID_ROOM_BOUNDARY",
+                status_code=422,
+            )
+        if not (math.isfinite(fx) and math.isfinite(fz)):
+            raise AppError(
+                "Polygon vertices must be finite numbers.",
+                code="INVALID_ROOM_BOUNDARY",
+                status_code=422,
+            )
+        if not pts or math.hypot(fx - pts[-1][0], fz - pts[-1][1]) > 1e-4:
+            pts.append((fx, fz))
+    if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 1e-4:
+        pts.pop()
+    if len(pts) < 3:
+        raise AppError(
+            "Polygon room boundary has fewer than 3 distinct vertices.",
+            code="INVALID_ROOM_BOUNDARY",
+            status_code=422,
+        )
+
+    n = len(pts)
+    det_sum = sum(
+        pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]
+        for i in range(n)
+    )
+    if abs(det_sum) * 0.5 < 0.25:
+        raise AppError(
+            "Polygon room area must be at least 0.25 m².",
+            code="INVALID_ROOM_BOUNDARY",
+            status_code=422,
+        )
+
+    for i in range(n):
+        a1, a2 = pts[i], pts[(i + 1) % n]
+        if math.hypot(a2[0] - a1[0], a2[1] - a1[1]) < 0.1:
+            raise AppError(
+                "Polygon edges must be at least 0.10m long.",
+                code="INVALID_ROOM_BOUNDARY",
+                status_code=422,
+            )
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue
+            b1, b2 = pts[j], pts[(j + 1) % n]
+            if _segments_intersect_2d(a1, a2, b1, b2):
+                raise AppError(
+                    "Polygon room boundary cannot self-intersect.",
+                    code="INVALID_ROOM_BOUNDARY",
+                    status_code=422,
+                )
+    return pts
+
+
+def _make_polygon_slab_uv_parts(
+    pts_in: list[tuple[float, float]], *, thickness: float, uv_scale: float = 0.65
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    pts = list(pts_in)
+    n = len(pts)
+    det_sum = sum(
+        pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]
+        for i in range(n)
+    )
+    # In Three.js XZ plane (+Y up), negative det_sum ensures (p1-p0)x(p2-p0) points +Y
+    if det_sum > 0:
+        pts.reverse()
+
+    # Ear clipping on CCW XZ polygon
+    idx_ring = list(range(len(pts)))
+    ear_tris: list[tuple[int, int, int]] = []
+
+    def _cross_y(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> float:
+        return (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1])
+
+    def _pt_in_tri(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> bool:
+        c1 = _cross_y(a, b, p)
+        c2 = _cross_y(b, c, p)
+        c3 = _cross_y(c, a, p)
+        return c1 >= -1e-9 and c2 >= -1e-9 and c3 >= -1e-9
+
+    guard = 0
+    while len(idx_ring) > 3 and guard < len(pts) * len(pts) + 10:
+        guard += 1
+        found = False
+        m = len(idx_ring)
+        for k in range(m):
+            ia = idx_ring[(k - 1) % m]
+            ib = idx_ring[k]
+            ic = idx_ring[(k + 1) % m]
+            pa, pb, pc = pts[ia], pts[ib], pts[ic]
+            if _cross_y(pa, pb, pc) <= 1e-9:
+                continue
+            inside = any(
+                idx_ring[t] not in (ia, ib, ic) and _pt_in_tri(pts[idx_ring[t]], pa, pb, pc)
+                for t in range(m)
+            )
+            if inside:
+                continue
+            ear_tris.append((ia, ib, ic))
+            idx_ring.pop(k)
+            found = True
+            break
+        if not found:
+            break
+    if len(idx_ring) == 3:
+        ear_tris.append((idx_ring[0], idx_ring[1], idx_ring[2]))
+
+    hy = thickness * 0.5
+    verts: list[list[float]] = []
+    norms: list[list[float]] = []
+    uvs: list[list[float]] = []
+    tris: list[list[int]] = []
+
+    for ia, ib, ic in ear_tris:
+        pa, pb, pc = pts[ia], pts[ib], pts[ic]
+        base = len(verts)
+        for px, pz in (pa, pb, pc):
+            verts.append([px, hy, pz])
+            norms.append([0.0, 1.0, 0.0])
+            uvs.append([px * uv_scale, pz * uv_scale])
+        tris.append([base, base + 1, base + 2])
+
+        base_b = len(verts)
+        for px, pz in (pa, pc, pb):
+            verts.append([px, -hy, pz])
+            norms.append([0.0, -1.0, 0.0])
+            uvs.append([px * uv_scale, pz * uv_scale])
+        tris.append([base_b, base_b + 1, base_b + 2])
+
+    for i in range(len(pts)):
+        x0, z0 = pts[i]
+        x1, z1 = pts[(i + 1) % len(pts)]
+        dx, dz = x1 - x0, z1 - z0
+        elen = max(1e-5, math.hypot(dx, dz))
+        nx, nz = -dz / elen, dx / elen
+        base = len(verts)
+        verts.extend([
+            [x0, -hy, z0],
+            [x1, -hy, z1],
+            [x1, hy, z1],
+            [x0, hy, z0],
+        ])
+        norms.extend([[nx, 0.0, nz]] * 4)
+        uvs.extend([
+            [0.0, 0.0],
+            [elen * uv_scale, 0.0],
+            [elen * uv_scale, thickness * uv_scale],
+            [0.0, thickness * uv_scale],
+        ])
+        tris.extend([[base, base + 1, base + 2], [base, base + 2, base + 3]])
+
+    return [(
+        np.asarray(verts, dtype=np.float32),
+        np.asarray(norms, dtype=np.float32),
+        np.asarray(uvs, dtype=np.float32),
+        np.asarray(tris, dtype=np.uint32),
+    )]
 
 
 def validate_wall_openings(
@@ -459,13 +755,13 @@ def validate_wall_openings(
         if not isinstance(item, dict):
             raise AppError(f"Opening #{idx + 1} must be an object.", code="INVALID_PARAMETRIC_CONFIG", status_code=422)
         op_type = str(item.get("type") or "window").lower()
-        if op_type not in ("door", "window"):
+        if op_type not in ("door", "window", "opening"):
             raise AppError(f"Unsupported opening type '{op_type}'.", code="INVALID_PARAMETRIC_CONFIG", status_code=422)
 
         ow = _ensure_valid_positive(f"opening[{idx}].width", item.get("width", 1.1 if op_type == "window" else 0.95), min_val=0.15, max_val=20.0)
         oh = _ensure_valid_positive(f"opening[{idx}].height", item.get("height", 1.1 if op_type == "window" else 2.05), min_val=0.15, max_val=15.0)
         sill = float(item.get("sillHeight", 0.95 if op_type == "window" else 0.0))
-        if op_type == "door":
+        if op_type in ("door", "opening"):
             sill = max(0.0, float(item.get("sillHeight", 0.0)))
         if sill < 0.0 or not math.isfinite(sill):
             raise AppError("Opening sillHeight must be >= 0.", code="INVALID_PARAMETRIC_CONFIG", status_code=422)
@@ -617,13 +913,21 @@ def validate_and_normalize_parameters(
         r = _ensure_valid_positive("radius", merged.get("radius"), min_val=0.05, max_val=25.0)
         h = _ensure_valid_positive("height", merged.get("height"), min_val=0.05, max_val=50.0)
         merged.update({"sides": sides, "radius": r, "height": h})
-    elif slug == "arch.floor":
+    elif slug in ("arch.floor", "arch.ceiling"):
         l = _ensure_valid_positive("length", merged.get("length"), min_val=0.2, max_val=80.0)
         w = _ensure_valid_positive("width", merged.get("width"), min_val=0.2, max_val=80.0)
         t = _ensure_valid_positive("thickness", merged.get("thickness"), min_val=0.04, max_val=2.0)
         elev = float(merged.get("elevation", 0.0))
         if not math.isfinite(elev) or elev < -20.0 or elev > 50.0:
             raise AppError("elevation must be between -20 and 50m.", code="INVALID_PARAMETRIC_CONFIG", status_code=422)
+        poly_raw = merged.get("polygonPoints")
+        if poly_raw is not None:
+            pts = validate_polygon_boundary_2d(poly_raw)
+            xs = [p[0] for p in pts]
+            zs = [p[1] for p in pts]
+            l = max(0.2, round(max(xs) - min(xs), 4))
+            w = max(0.2, round(max(zs) - min(zs), 4))
+            merged["polygonPoints"] = [[round(p[0], 4), round(p[1], 4)] for p in pts]
         merged.update({"length": l, "width": w, "thickness": t, "elevation": round(elev, 4)})
     elif slug == "arch.roof":
         w = _ensure_valid_positive("width", merged.get("width"), min_val=0.4, max_val=60.0)
@@ -677,6 +981,19 @@ def validate_and_normalize_parameters(
         rt = _ensure_valid_positive("railThickness", merged.get("railThickness", 0.06), min_val=0.02, max_val=0.25)
         ps = _ensure_valid_positive("postSpacing", merged.get("postSpacing", 0.8), min_val=0.2, max_val=3.0)
         merged.update({"length": l, "height": h, "railThickness": rt, "postSpacing": ps})
+    elif slug in ("furn.sofa", "furn.chair", "furn.table", "furn.desk", "furn.cabinet", "furn.shelves"):
+        spec_d = PARAMETRIC_DEFINITIONS[slug]["defaults"]
+        w = _ensure_valid_positive("width", merged.get("width", spec_d["width"]), min_val=0.25, max_val=8.0)
+        h = _ensure_valid_positive("height", merged.get("height", spec_d["height"]), min_val=0.25, max_val=5.0)
+        d = _ensure_valid_positive("depth", merged.get("depth", spec_d["depth"]), min_val=0.2, max_val=4.0)
+        merged.update({"width": w, "height": h, "depth": d})
+        if slug == "furn.shelves":
+            sc = _ensure_int_range("shelfCount", merged.get("shelfCount", 4), min_val=2, max_val=8)
+            merged["shelfCount"] = sc
+    elif slug == "mach.pipe":
+        diam = _ensure_valid_positive("diameter", merged.get("diameter", 0.36), min_val=0.08, max_val=2.0)
+        plen = _ensure_valid_positive("length", merged.get("length", 1.5), min_val=0.3, max_val=12.0)
+        merged.update({"diameter": diam, "length": plen})
 
     return merged
 
@@ -847,6 +1164,11 @@ def _generate_wall_with_openings_glb(params: dict[str, Any], label: str) -> tupl
                     mx = ox - ow * 0.5 + (ow * p) / panes
                     frame_meshes.append(_box_mesh(mx, oy, 0.0, ft * 0.65, oh - 2 * ft, fd * 0.75))
             glass_meshes.append(_box_mesh(ox, oy, 0.0, max(0.08, ow - 2 * ft), max(0.08, oh - 2 * ft), 0.02))
+        elif o["type"] == "opening":
+            # Cased pass-through opening (jambs & header, no solid door leaf)
+            frame_meshes.append(_box_mesh(ox, oy + oh * 0.5 - ft * 0.5, 0.0, ow, ft, fd))
+            frame_meshes.append(_box_mesh(ox - ow * 0.5 + ft * 0.5, oy, 0.0, ft, oh, fd))
+            frame_meshes.append(_box_mesh(ox + ow * 0.5 - ft * 0.5, oy, 0.0, ft, oh, fd))
         else:
             # Door frame + slightly recessed door panel
             frame_meshes.append(_box_mesh(ox, oy + oh * 0.5 - ft * 0.5, 0.0, ow, ft, fd))
@@ -1095,8 +1417,16 @@ def build_parametric_geometry_glb(
         glb, meta = _generate_wall_with_openings_glb(params, node_label)
         return glb, meta, params
 
-    if slug == "arch.floor":
-        parts = [_make_uv_box(0.0, 0.0, 0.0, float(params["length"]), float(params["thickness"]), float(params["width"]), uv_scale=0.65)]
+    if slug in ("arch.floor", "arch.ceiling"):
+        poly_pts = params.get("polygonPoints")
+        if isinstance(poly_pts, list) and len(poly_pts) >= 3:
+            parts = _make_polygon_slab_uv_parts(
+                [(float(p[0]), float(p[1])) for p in poly_pts],
+                thickness=float(params["thickness"]),
+                uv_scale=0.65,
+            )
+        else:
+            parts = [_make_uv_box(0.0, 0.0, 0.0, float(params["length"]), float(params["thickness"]), float(params["width"]), uv_scale=0.65)]
         glb, meta = _textured_glb_from_uv_parts(parts, mat_name=mat_name, label=node_label, tint_rgb=t_rgb)
         return glb, meta, params
 
@@ -1176,6 +1506,12 @@ def build_parametric_geometry_glb(
             px = -l * 0.5 + rt * 0.5 + (l - rt) * (p_idx / float(posts - 1))
             parts.append(_make_uv_box(px, 0.0, 0.0, rt, h, rt))
         glb, meta = _textured_glb_from_uv_parts(parts, mat_name=mat_name, label=node_label, tint_rgb=t_rgb)
+        return glb, meta, params
+
+    if slug in ("furn.sofa", "furn.chair", "furn.table", "furn.desk", "furn.cabinet", "furn.shelves", "mach.pipe"):
+        from app.services.library_generators import build_catalog_mesh_glb
+
+        glb, meta = build_catalog_mesh_glb(slug, params)
         return glb, meta, params
 
     # ---------- PRIMITIVES ----------

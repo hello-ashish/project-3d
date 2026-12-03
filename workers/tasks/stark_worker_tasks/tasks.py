@@ -30,3 +30,19 @@ def ping_task(self: Task, payload: dict[str, Any] | None = None) -> dict[str, An
         "executedAt": executed_at,
         "payload": payload or {},
     }
+
+
+@celery_app.task(name="tasks.diagnostics.capabilities", bind=True)
+def refresh_capabilities_task(self: Task) -> dict[str, Any]:
+    """Refresh cached worker reconstruction/GPU capabilities in Redis on demand."""
+    from .reconstruction_tasks import refresh_worker_capabilities
+
+    caps = refresh_worker_capabilities()
+    return {
+        "status": "ok" if caps is not None else "unavailable",
+        "taskName": "tasks.diagnostics.capabilities",
+        "taskId": self.request.id,
+        "workerHost": socket.gethostname(),
+        "executedAt": datetime.now(timezone.utc).isoformat(),
+        "capabilities": caps,
+    }

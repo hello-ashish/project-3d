@@ -8,6 +8,7 @@ from fastapi import APIRouter, Response, status
 from sqlalchemy import desc, func, select
 from stark_shared_types import (
     DependencyHealth,
+    HardwareCapabilities,
     HealthResponse,
     QueueErrorSummary,
     QueueTelemetry,
@@ -18,13 +19,31 @@ from app.core.logging import redact_secrets
 from app.db.models import ReconstructionJobModel
 from app.db.session import check_database_health, get_session_factory
 from app.services.celery_client import check_worker_health
-from app.services.redis_client import check_redis_health
+from app.services.redis_client import check_redis_health, get_redis_client
 from app.services.storage import check_storage_health
 
 router = APIRouter(tags=["health"])
 
+CAPABILITIES_REDIS_KEY = "stark:worker:capabilities"
 
-def _probe_extended_services() -> dict[str, DependencyHealth]:
+
+def _read_cached_worker_capabilities(redis_ok: bool) -> HardwareCapabilities | None:
+    if not redis_ok:
+        return None
+    try:
+        cached = get_redis_client().get(CAPABILITIES_REDIS_KEY)
+        if cached:
+            return HardwareCapabilities.model_validate_json(cached)
+    except Exception:
+        return None
+    return None
+
+
+def _probe_extended_services(
+    *,
+    redis_ok: bool = False,
+    worker_state: str = "degraded",
+) -> dict[str, DependencyHealth]:
     """Probe AI provider, reconstruction engines, and optional GPU availability."""
     settings = get_settings()
 
@@ -54,57 +73,115 @@ def _probe_extended_services() -> dict[str, DependencyHealth]:
             detail=mode_note,
         )
 
-    # Reconstruction engine availability (COLMAP + Open3D)
-    colmap_ok = shutil.which("colmap") is not None
-    try:
-        import open3d as o3d  # noqa: F401
+    # Reconstruction engine & GPU capability probe:
+    # Prefer worker-published telemetry from Redis (`stark:worker:capabilities`) because
+    # COLMAP and GPU runtimes live on `stark_worker`, not inside the API container.
+    worker_caps = _read_cached_worker_capabilities(redis_ok)
+    if worker_caps is not None:
+        colmap_ok = bool(worker_caps.colmap_available)
+        o3d_ok = bool(worker_caps.open3d_available)
+        version_parts: list[str] = []
+        if worker_caps.colmap_version:
+            version_parts.append(f"COLMAP {worker_caps.colmap_version}")
+        elif colmap_ok:
+            version_parts.append("COLMAP")
+        if worker_caps.open3d_version:
+            version_parts.append(f"Open3D {worker_caps.open3d_version}")
+        elif o3d_ok:
+            version_parts.append("Open3D")
+        stack_desc = " and ".join(version_parts) if version_parts else "None"
 
-        o3d_ok = True
-    except Exception:
-        o3d_ok = False
-
-    if colmap_ok and o3d_ok:
-        recon_health = DependencyHealth(
-            name="reconstructionEngine",
-            status="healthy",
-            detail="COLMAP CLI and Open3D geometry kernel available.",
-        )
-    elif o3d_ok or colmap_ok:
-        recon_health = DependencyHealth(
-            name="reconstructionEngine",
-            status="degraded",
-            detail=f"Partial stack available (colmap={colmap_ok}, open3d={o3d_ok}).",
-        )
-    else:
-        recon_health = DependencyHealth(
-            name="reconstructionEngine",
-            status="unhealthy",
-            detail="Neither COLMAP nor Open3D detected in API container.",
-        )
-
-    # GPU / CUDA probe (optional)
-    nvidia_smi = shutil.which("nvidia-smi")
-    gpu_health = DependencyHealth(
-        name="gpuWorker",
-        status="unconfigured",
-        detail="CPU worker mode active (no CUDA GPU configured).",
-    )
-    if nvidia_smi:
-        try:
-            proc = subprocess.run(
-                [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                gpu_health = DependencyHealth(
-                    name="gpuWorker",
+        if colmap_ok and o3d_ok:
+            if worker_state == "healthy":
+                recon_health = DependencyHealth(
+                    name="reconstructionEngine",
                     status="healthy",
-                    detail=f"GPU detected: {proc.stdout.strip().splitlines()[0].strip()}",
+                    detail=f"Worker runtime ready ({stack_desc}).",
                 )
+            else:
+                recon_health = DependencyHealth(
+                    name="reconstructionEngine",
+                    status="degraded",
+                    detail=f"Worker engines cached ({stack_desc}), but worker heartbeat is {worker_state}.",
+                )
+        elif o3d_ok or colmap_ok:
+            recon_health = DependencyHealth(
+                name="reconstructionEngine",
+                status="degraded",
+                detail=f"Partial worker stack available (colmap={colmap_ok}, open3d={o3d_ok}).",
+            )
+        else:
+            recon_health = DependencyHealth(
+                name="reconstructionEngine",
+                status="unhealthy",
+                detail="Neither COLMAP nor Open3D detected on worker.",
+            )
+
+        if worker_caps.cuda_available:
+            gpu_health = DependencyHealth(
+                name="gpuWorker",
+                status="healthy" if worker_state == "healthy" else "degraded",
+                detail=f"Worker GPU detected: {worker_caps.gpu_name or 'CUDA GPU'}",
+            )
+        else:
+            gpu_health = DependencyHealth(
+                name="gpuWorker",
+                status="unconfigured",
+                detail="CPU worker mode active (no CUDA GPU configured on worker).",
+            )
+    else:
+        colmap_ok = shutil.which("colmap") is not None
+        try:
+            import open3d as o3d  # noqa: F401
+
+            o3d_ok = True
         except Exception:
-            pass
+            o3d_ok = False
+
+        if colmap_ok and o3d_ok:
+            recon_health = DependencyHealth(
+                name="reconstructionEngine",
+                status="healthy",
+                detail="COLMAP CLI and Open3D geometry kernel available.",
+            )
+        elif o3d_ok or colmap_ok:
+            recon_health = DependencyHealth(
+                name="reconstructionEngine",
+                status="degraded",
+                detail=(
+                    f"Partial local stack available (colmap={colmap_ok}, open3d={o3d_ok}); "
+                    "worker capabilities not cached."
+                ),
+            )
+        else:
+            recon_health = DependencyHealth(
+                name="reconstructionEngine",
+                status="unhealthy",
+                detail="Neither COLMAP nor Open3D detected in API container or worker cache.",
+            )
+
+        nvidia_smi = shutil.which("nvidia-smi")
+        gpu_health = DependencyHealth(
+            name="gpuWorker",
+            status="unconfigured",
+            detail="CPU worker mode active (no CUDA GPU configured).",
+        )
+        if nvidia_smi:
+            try:
+                proc = subprocess.run(
+                    [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    gpu_health = DependencyHealth(
+                        name="gpuWorker",
+                        status="healthy",
+                        detail=f"GPU detected: {proc.stdout.strip().splitlines()[0].strip()}",
+                    )
+            except Exception:
+                pass
 
     return {
         "aiProvider": ai_health,
@@ -208,7 +285,7 @@ def get_health(response: Response) -> HealthResponse:
         ),
     }
 
-    services = _probe_extended_services()
+    services = _probe_extended_services(redis_ok=redis_ok, worker_state=worker_state)
     queue_telemetry: QueueTelemetry | None = None
     if pg_ok:
         try:

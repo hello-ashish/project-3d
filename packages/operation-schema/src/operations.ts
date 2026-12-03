@@ -85,7 +85,9 @@ export type AIOperationType =
   | "apply_material"
   | "delete_object"
   | "duplicate_object"
+  | "replace_object"
   | "group_objects"
+  | "ungroup_objects"
   | "align_objects"
   | "create_parametric_wall"
   | "create_room"
@@ -139,6 +141,19 @@ export interface AIValidationReport {
   sceneVersionSequence: number;
 }
 
+export interface AIPreviewVariation {
+  id: string;
+  title: string;
+  description: string;
+  style?: string | null;
+  assetChoices?: string[];
+  materialChoices?: string[];
+  dimensions?: Record<string, unknown>;
+  assumptions?: string[];
+  operations: StructuredAIOperation[];
+  previewData?: AIPreviewData | null;
+}
+
 export interface AIPreviewData {
   summary: string;
   affectedObjects: Array<{
@@ -153,6 +168,10 @@ export interface AIPreviewData {
   afterState: Record<string, unknown>;
   estimatedChanges: Record<string, unknown>;
   warnings: string[];
+  assumptions?: string[];
+  conflicts?: string[];
+  variations?: AIPreviewVariation[];
+  usageMetrics?: Record<string, unknown> | null;
 }
 
 export interface AIProposal {

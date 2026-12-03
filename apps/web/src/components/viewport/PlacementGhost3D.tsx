@@ -7,20 +7,22 @@ import type { SceneNode } from "@stark/scene-schema";
 import * as THREE from "three";
 
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import { computeAlignmentSnapXZ, computeGroundContactCenterY } from "./manipulation-math";
+import {
+  computeAlignmentSnapXZ,
+  computeGroundContactCenterY,
+  detectPlacementOverlap,
+  type AlignmentGuideSegment,
+} from "./manipulation-math";
 import { disposeObject3DResources, loadGlbModel } from "./spatial-data";
+
+export { detectPlacementOverlap };
 
 export interface PlacementResult {
   position: { x: number; y: number; z: number };
   rotationDeg: { x: number; y: number; z: number };
   normal: [number, number, number];
   snappedTarget?: string | null;
-}
-
-interface GuideSegment {
-  from: [number, number, number];
-  to: [number, number, number];
-  axis: "x" | "z";
+  hasOverlapWarning?: boolean;
 }
 
 function snapValue(v: number, step: number): number {
@@ -42,6 +44,7 @@ export function computePlacementAtClientXY({
   snapStep,
   surfaceSnapEnabled,
   nodes,
+  rotationOffsetDeg = 0,
 }: {
   clientX: number;
   clientY: number;
@@ -56,7 +59,8 @@ export function computePlacementAtClientXY({
   snapStep: number;
   surfaceSnapEnabled: boolean;
   nodes: SceneNode[];
-}): PlacementResult & { guides: GuideSegment[] } {
+  rotationOffsetDeg?: number;
+}): PlacementResult & { guides: AlignmentGuideSegment[] } {
   const rect = domElement.getBoundingClientRect();
   const ndcX = rect.width > 0 ? ((clientX - rect.left) / rect.width) * 2 - 1 : 0;
   const ndcY = rect.height > 0 ? -(((clientY - rect.top) / rect.height) * 2 - 1) : 0;
@@ -155,26 +159,32 @@ export function computePlacementAtClientXY({
     hitPoint.z,
     hitPoint.y,
     nodes,
-    null
+    null,
+    0.16,
+    dims
   );
   hitPoint.x = aligned.x;
   hitPoint.z = aligned.z;
   snappedTarget = aligned.snappedTargetX ?? aligned.snappedTargetZ;
-  const guides: GuideSegment[] = aligned.guides;
+  const guides: AlignmentGuideSegment[] = aligned.guides;
+  const finalYawDeg = (((yawDeg + rotationOffsetDeg) % 360) + 360) % 360;
+  const posOut = {
+    x: Number(hitPoint.x.toFixed(3)),
+    y: Number(hitPoint.y.toFixed(3)),
+    z: Number(hitPoint.z.toFixed(3)),
+  };
+  const hasOverlapWarning = detectPlacementOverlap(posOut, dims, nodes);
 
   return {
-    position: {
-      x: Number(hitPoint.x.toFixed(3)),
-      y: Number(hitPoint.y.toFixed(3)),
-      z: Number(hitPoint.z.toFixed(3)),
-    },
-    rotationDeg: { x: 0, y: Number(yawDeg.toFixed(1)), z: 0 },
+    position: posOut,
+    rotationDeg: { x: 0, y: Number(finalYawDeg.toFixed(1)), z: 0 },
     normal: [
       Number(hitNormal.x.toFixed(2)),
       Number(hitNormal.y.toFixed(2)),
       Number(hitNormal.z.toFixed(2)),
     ],
     snappedTarget,
+    hasOverlapWarning,
     guides,
   };
 }
@@ -205,8 +215,10 @@ export function PlacementGhost3D({
   const [ghostGlb, setGhostGlb] = useState<THREE.Group | null>(null);
   const ghostLocalMinYRef = useRef<number | null>(null);
   const [previewState, setPreviewState] = useState<
-    (PlacementResult & { guides: GuideSegment[] }) | null
+    (PlacementResult & { guides: AlignmentGuideSegment[] }) | null
   >(null);
+
+  const rotationOffsetDeg = pendingPlacementAsset?.rotationOffsetDeg ?? 0;
 
   useEffect(() => {
     if (!computeDropPlacementRef) return;
@@ -225,6 +237,7 @@ export function PlacementGhost3D({
         snapStep: translationSnap,
         surfaceSnapEnabled,
         nodes,
+        rotationOffsetDeg,
       });
     return () => {
       computeDropPlacementRef.current = null;
@@ -235,6 +248,7 @@ export function PlacementGhost3D({
     gl.domElement,
     nodes,
     placementSurfaceMode,
+    rotationOffsetDeg,
     scene,
     snapEnabled,
     surfaceSnapEnabled,
@@ -304,6 +318,7 @@ export function PlacementGhost3D({
       snapStep: translationSnap,
       surfaceSnapEnabled,
       nodes,
+      rotationOffsetDeg,
     });
     latestPlacementRef.current = res;
     if (ghostRootRef.current) {
@@ -323,6 +338,8 @@ export function PlacementGhost3D({
       Math.abs(previewState.position.x - res.position.x) > 0.01 ||
       Math.abs(previewState.position.y - res.position.y) > 0.01 ||
       Math.abs(previewState.position.z - res.position.z) > 0.01 ||
+      Math.abs(previewState.rotationDeg.y - res.rotationDeg.y) > 0.1 ||
+      Boolean(previewState.hasOverlapWarning) !== Boolean(res.hasOverlapWarning) ||
       previewState.guides.length !== res.guides.length
     ) {
       setPreviewState(res);
@@ -363,7 +380,9 @@ export function PlacementGhost3D({
         {ghostGlb && <primitive object={ghostGlb} />}
         {wireBoxGeo && (
           <lineSegments geometry={wireBoxGeo} userData={{ isEditorHelper: true }}>
-            <lineBasicMaterial color="#22d3ee" />
+            <lineBasicMaterial
+              color={previewState?.hasOverlapWarning ? "#f59e0b" : "#22d3ee"}
+            />
           </lineSegments>
         )}
 
@@ -380,13 +399,24 @@ export function PlacementGhost3D({
         <Html
           position={[0, pendingPlacementAsset.dimensions.height * 0.5 + 0.35, 0]}
           center
+          zIndexRange={[10, 0]}
         >
-          <div className="pointer-events-none whitespace-nowrap border border-cyan-400/70 bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] text-cyan-200 shadow">
+          <div
+            className={`pointer-events-none whitespace-nowrap border bg-stark-surface/95 px-2 py-0.5 font-mono text-[10px] shadow ${
+              previewState?.hasOverlapWarning
+                ? "border-amber-400/80 text-amber-300"
+                : "border-stark-accent/80 text-stark-accent"
+            }`}
+          >
             {pendingPlacementAsset.name} · ({pos.x.toFixed(2)}, {pos.y.toFixed(2)},{" "}
             {pos.z.toFixed(2)}m)
+            {previewState?.rotationDeg?.y
+              ? ` · ${previewState.rotationDeg.y.toFixed(0)}°`
+              : ""}
             {previewState?.snappedTarget
               ? ` · Aligned: ${previewState.snappedTarget}`
               : ""}
+            {previewState?.hasOverlapWarning ? " · Overlap" : ""}
           </div>
         </Html>
       </group>
@@ -396,7 +426,7 @@ export function PlacementGhost3D({
         <Line
           key={`${g.axis}_${idx}`}
           points={[g.from, g.to]}
-          color="#34d399"
+          color={g.kind === "equal" ? "#f59e0b" : g.kind === "edge" ? "#38bdf8" : "#34d399"}
           lineWidth={1.5}
           dashed
           dashSize={0.18}

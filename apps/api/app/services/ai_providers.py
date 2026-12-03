@@ -374,6 +374,8 @@ class ProviderInterpretationResult:
     interpretation: str
     operations: list[dict[str, Any]] = field(default_factory=list)
     candidates: list[dict[str, Any]] = field(default_factory=list)
+    variations: list[dict[str, Any]] = field(default_factory=list)
+    usage_metrics: dict[str, Any] = field(default_factory=dict)
 
 
 class BaseAIProviderAdapter(ABC):
@@ -751,6 +753,12 @@ class DeterministicSceneInterpreter(BaseAIProviderAdapter):
                 interpretation=p7_plan["interpretation"],
                 operations=p7_plan.get("operations") or [],
                 candidates=p7_plan.get("candidates") or [],
+                variations=p7_plan.get("variations") or [],
+                usage_metrics={
+                    "provider": self.provider_name,
+                    "estimatedTokens": max(1, len(prompt) // 4),
+                    "estimatedCostUsd": 0.0,
+                },
             )
 
         tokens = set(_tokenize(p_low))
@@ -1639,13 +1647,19 @@ def _build_llm_user_message(
         prompt,
         scene_context.get("catalogAssets") or [],
         limit=8,
+        reusable_components=scene_context.get("reusableComponents") or [],
     )
     compact_ctx = {
-        "projectName": scene_context.get("projectName"),
+        "projectName": re.sub(r"[\x00-\x1f]+", " ", str(scene_context.get("projectName") or ""))[:120],
         "projectCategory": scene_context.get("projectCategory"),
         "unitSystem": scene_context.get("unitSystem"),
+        "contextScope": scene_context.get("contextScope") or "auto",
         "selectedNodeIds": scene_context.get("selectedNodeIds") or [],
+        "selectedObjectDetails": scene_context.get("selectedObjectDetails") or [],
         "selectedPointCount": scene_context.get("selectedPointCount") or 0,
+        "roomBoundaries": scene_context.get("roomBoundaries"),
+        "wallRelationships": (scene_context.get("wallRelationships") or [])[:8],
+        "floorLevels": scene_context.get("floorLevels") or [0.0],
         "lastModifiedNodeIds": scene_context.get("lastModifiedNodeIds") or [],
         "lastAction": scene_context.get("lastAction"),
         "recentExecutedActions": (scene_context.get("recentExecutedActions") or [])[-3:],
@@ -1753,6 +1767,7 @@ class OpenAICompatibleAdapter(BaseAIProviderAdapter):
                 content = resp.json()["choices"][0]["message"]["content"]
                 break
         parsed = _extract_json_block(content)
+        usage = resp.json().get("usage") if "resp" in locals() else None
         return ProviderInterpretationResult(
             provider_name=self.provider_name,
             model_name=self.model_name,
@@ -1760,6 +1775,12 @@ class OpenAICompatibleAdapter(BaseAIProviderAdapter):
             interpretation=str(parsed.get("interpretation", "")),
             operations=list(parsed.get("operations") or []),
             candidates=list(parsed.get("candidates") or []),
+            variations=list(parsed.get("variations") or []),
+            usage_metrics={
+                "provider": self.provider_name,
+                "model": self.model_name,
+                **(usage if isinstance(usage, dict) else {}),
+            },
         )
 
 
@@ -1795,6 +1816,7 @@ class AnthropicAdapter(BaseAIProviderAdapter):
             resp.raise_for_status()
             content = resp.json()["content"][0]["text"]
         parsed = _extract_json_block(content)
+        usage = resp.json().get("usage") if "resp" in locals() else None
         return ProviderInterpretationResult(
             provider_name=self.provider_name,
             model_name=self.model_name,
@@ -1802,6 +1824,12 @@ class AnthropicAdapter(BaseAIProviderAdapter):
             interpretation=str(parsed.get("interpretation", "")),
             operations=list(parsed.get("operations") or []),
             candidates=list(parsed.get("candidates") or []),
+            variations=list(parsed.get("variations") or []),
+            usage_metrics={
+                "provider": self.provider_name,
+                "model": self.model_name,
+                **(usage if isinstance(usage, dict) else {}),
+            },
         )
 
 
@@ -1843,6 +1871,7 @@ class GeminiAdapter(BaseAIProviderAdapter):
             resp.raise_for_status()
             content = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
         parsed = _extract_json_block(content)
+        usage = resp.json().get("usage") if "resp" in locals() else None
         return ProviderInterpretationResult(
             provider_name=self.provider_name,
             model_name=self.model_name,
@@ -1850,6 +1879,12 @@ class GeminiAdapter(BaseAIProviderAdapter):
             interpretation=str(parsed.get("interpretation", "")),
             operations=list(parsed.get("operations") or []),
             candidates=list(parsed.get("candidates") or []),
+            variations=list(parsed.get("variations") or []),
+            usage_metrics={
+                "provider": self.provider_name,
+                "model": self.model_name,
+                **(usage if isinstance(usage, dict) else {}),
+            },
         )
 
 
@@ -1885,6 +1920,7 @@ class OllamaAdapter(BaseAIProviderAdapter):
             resp.raise_for_status()
             content = resp.json()["message"]["content"]
         parsed = _extract_json_block(content)
+        usage = resp.json().get("usage") if "resp" in locals() else None
         return ProviderInterpretationResult(
             provider_name=self.provider_name,
             model_name=self.model_name,
@@ -1892,6 +1928,12 @@ class OllamaAdapter(BaseAIProviderAdapter):
             interpretation=str(parsed.get("interpretation", "")),
             operations=list(parsed.get("operations") or []),
             candidates=list(parsed.get("candidates") or []),
+            variations=list(parsed.get("variations") or []),
+            usage_metrics={
+                "provider": self.provider_name,
+                "model": self.model_name,
+                **(usage if isinstance(usage, dict) else {}),
+            },
         )
 
 

@@ -17,6 +17,7 @@ import {
   computeResizeHandlePlacement,
   snapLinearValue,
   snapRotationDegrees,
+  type AlignmentGuideSegment,
 } from "./manipulation-math";
 
 export interface ScreenAnchorInfo {
@@ -349,9 +350,7 @@ export function DirectTransformHandles({
     height: number;
     depth: number;
   } | null>(null);
-  const [snapGuides, setSnapGuides] = useState<
-    Array<{ from: [number, number, number]; to: [number, number, number]; axis: "x" | "z" }>
-  >([]);
+  const [snapGuides, setSnapGuides] = useState<AlignmentGuideSegment[]>([]);
 
   const dragRef = useRef<DragKind | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
@@ -450,6 +449,59 @@ export function DirectTransformHandles({
     [selectedNode, unscaledLocal.center]
   );
 
+  const liveInteractionPropsRef = useRef({
+    activeTool,
+    dimensionLock,
+    getObjectWorldPose,
+    halfW,
+    halfH,
+    halfD,
+    nodeGroupMapRef,
+    nodes,
+    onCommitResize,
+    onCommitTransform,
+    onSelectNode,
+    pendingPlacementAsset,
+    resizeAspectLock,
+    restWorldDims,
+    rotationSnapDeg,
+    selectedNode,
+    selectedObject,
+    setOrbitControlsEnabled,
+    snapEnabled,
+    transformSpace,
+    translationSnap,
+    triggerCameraCommand,
+    unitSystem,
+    unscaledLocal,
+  });
+  liveInteractionPropsRef.current = {
+    activeTool,
+    dimensionLock,
+    getObjectWorldPose,
+    halfW,
+    halfH,
+    halfD,
+    nodeGroupMapRef,
+    nodes,
+    onCommitResize,
+    onCommitTransform,
+    onSelectNode,
+    pendingPlacementAsset,
+    resizeAspectLock,
+    restWorldDims,
+    rotationSnapDeg,
+    selectedNode,
+    selectedObject,
+    setOrbitControlsEnabled,
+    snapEnabled,
+    transformSpace,
+    translationSnap,
+    triggerCameraCommand,
+    unitSystem,
+    unscaledLocal,
+  };
+
   // Direct pointer-capture manipulation handler (gizmo handles OR object floor drag)
   useEffect(() => {
     const dom = gl.domElement;
@@ -457,12 +509,14 @@ export function DirectTransformHandles({
 
     const handlePointerDownCapture = (e: PointerEvent) => {
       if (e.button !== 0) return;
-      if (pendingPlacementAsset) return;
+      const ctx = liveInteractionPropsRef.current;
+      if (ctx.pendingPlacementAsset) return;
       if (
-        activeTool !== "select" &&
-        activeTool !== "move" &&
-        activeTool !== "rotate" &&
-        activeTool !== "scale"
+        ctx.activeTool !== "select" &&
+        ctx.activeTool !== "move" &&
+        ctx.activeTool !== "rotate" &&
+        ctx.activeTool !== "scale" &&
+        ctx.activeTool !== "push_pull"
       ) {
         return;
       }
@@ -470,7 +524,12 @@ export function DirectTransformHandles({
       const raycaster = getClientRay(e.clientX, e.clientY, dom, camera);
 
       // 1. Check active gizmo handles FIRST so overlapping geometry never blocks handles
-      if (selectedNode && selectedObject && !selectedNode.locked && gizmoRootRef.current) {
+      if (
+        ctx.selectedNode &&
+        ctx.selectedObject &&
+        !ctx.selectedNode.locked &&
+        gizmoRootRef.current
+      ) {
         gizmoRootRef.current.updateMatrixWorld(true);
         const gizmoHits = raycaster.intersectObjects(
           gizmoRootRef.current.children,
@@ -487,7 +546,7 @@ export function DirectTransformHandles({
             | { type: "rotate"; axis: "x" | "y" | "z" }
             | { type: "resize"; handleId: string; dir: [number, number, number] };
 
-          const pose = getObjectWorldPose(selectedObject);
+          const pose = ctx.getObjectWorldPose(ctx.selectedObject);
 
           if (action.type === "axis") {
             const axisLocalVec =
@@ -497,7 +556,7 @@ export function DirectTransformHandles({
                   ? new THREE.Vector3(0, 1, 0)
                   : new THREE.Vector3(0, 0, 1);
             const axisWorld =
-              transformSpace === "local"
+              ctx.transformSpace === "local"
                 ? axisLocalVec.clone().applyQuaternion(pose.worldQuat).normalize()
                 : axisLocalVec;
             const dragPlane = buildCameraFacingAxisPlane(
@@ -511,13 +570,13 @@ export function DirectTransformHandles({
             }
             dragRef.current = {
               kind: "axis_move",
-              targetNode: selectedNode,
-              targetObject: selectedObject,
+              targetNode: ctx.selectedNode,
+              targetObject: ctx.selectedObject,
               axis: action.axis,
               axisWorld,
               startWorldPos: pose.worldPos.clone(),
               startWorldQuat: pose.worldQuat.clone(),
-              startLocalScale: selectedObject.scale.clone(),
+              startLocalScale: ctx.selectedObject.scale.clone(),
               dragPlane,
               startHit,
             };
@@ -529,7 +588,7 @@ export function DirectTransformHandles({
                   ? new THREE.Vector3(0, 1, 0)
                   : new THREE.Vector3(0, 0, 1);
             const axisWorld =
-              transformSpace === "local"
+              ctx.transformSpace === "local"
                 ? axisLocalVec.clone().applyQuaternion(pose.worldQuat).normalize()
                 : axisLocalVec;
             const pivotWorld = pose.worldCenter.clone();
@@ -549,8 +608,8 @@ export function DirectTransformHandles({
             }
             dragRef.current = {
               kind: "rotate_ring",
-              targetNode: selectedNode,
-              targetObject: selectedObject,
+              targetNode: ctx.selectedNode,
+              targetObject: ctx.selectedObject,
               axis: action.axis,
               axisWorld,
               pivotWorld,
@@ -560,10 +619,10 @@ export function DirectTransformHandles({
               startClientX: e.clientX,
               startWorldPos: pose.worldPos.clone(),
               startWorldQuat: pose.worldQuat.clone(),
-              startLocalScale: selectedObject.scale.clone(),
+              startLocalScale: ctx.selectedObject.scale.clone(),
               currentDeg: 0,
             };
-          } else if (action.type === "resize" && !dimensionLock) {
+          } else if (action.type === "resize" && !ctx.dimensionLock) {
             const localDirVec = new THREE.Vector3(
               action.dir[0],
               action.dir[1],
@@ -576,9 +635,9 @@ export function DirectTransformHandles({
             // Anchor drag strictly to the true geometry boundary corner/face point,
             // never an expanded pointer collider center.
             const startHandlePos = new THREE.Vector3(
-              action.dir[0] * halfW,
-              action.dir[1] * halfH,
-              action.dir[2] * halfD
+              action.dir[0] * ctx.halfW,
+              action.dir[1] * ctx.halfH,
+              action.dir[2] * ctx.halfD
             )
               .applyQuaternion(pose.worldQuat)
               .add(pose.worldCenter);
@@ -591,33 +650,33 @@ export function DirectTransformHandles({
             if (!raycaster.ray.intersectPlane(dragPlane, startHit)) {
               startHit.copy(startHandlePos);
             }
-            const centerOffsetLocalAtStart = unscaledLocal.center
+            const centerOffsetLocalAtStart = ctx.unscaledLocal.center
               .clone()
               .multiply(pose.worldScale);
 
             dragRef.current = {
               kind: "resize_handle",
-              targetNode: selectedNode,
-              targetObject: selectedObject,
+              targetNode: ctx.selectedNode,
+              targetObject: ctx.selectedObject,
               handleId: action.handleId,
               dir: action.dir,
               dragPlane,
               startHit,
-              baseDims: { ...restWorldDims },
+              baseDims: { ...ctx.restWorldDims },
               baseCenterWorld: pose.worldCenter.clone(),
               centerOffsetLocalAtStart,
-              pivotRatioFromMin: unscaledLocal.pivotRatioFromMin,
+              pivotRatioFromMin: ctx.unscaledLocal.pivotRatioFromMin,
               startWorldPos: pose.worldPos.clone(),
               startWorldQuat: pose.worldQuat.clone(),
-              startLocalScale: selectedObject.scale.clone(),
-              nextDims: { ...restWorldDims },
+              startLocalScale: ctx.selectedObject.scale.clone(),
+              nextDims: { ...ctx.restWorldDims },
               lastWorldPos: pose.worldPos.clone(),
             };
           }
 
           if (dragRef.current) {
             activePointerIdRef.current = e.pointerId;
-            setOrbitControlsEnabled(false);
+            ctx.setOrbitControlsEnabled(false);
             try {
               dom.setPointerCapture(e.pointerId);
             } catch {
@@ -630,9 +689,9 @@ export function DirectTransformHandles({
 
       // 2. Check scene node meshes for direct Select-or-Drag in Select/Move mode
       const selectableGroups: THREE.Object3D[] = [];
-      for (const n of nodes) {
+      for (const n of ctx.nodes) {
         if (!n.visible || (n.nodeType !== "mesh" && n.nodeType !== "group")) continue;
-        const grp = nodeGroupMapRef.current.get(n.id);
+        const grp = ctx.nodeGroupMapRef.current.get(n.id);
         if (grp) selectableGroups.push(grp);
       }
 
@@ -649,19 +708,19 @@ export function DirectTransformHandles({
           cur = cur.parent;
         }
         if (hitNodeId) {
-          const hitNode = nodes.find((n) => n.id === hitNodeId) ?? null;
+          const hitNode = ctx.nodes.find((n) => n.id === hitNodeId) ?? null;
           if (hitNode) {
             const additive = e.shiftKey || e.metaKey || e.ctrlKey;
-            if (selectedNode?.id !== hitNode.id || additive) {
-              onSelectNode(hitNode.id, additive);
+            if (ctx.selectedNode?.id !== hitNode.id || additive) {
+              ctx.onSelectNode(hitNode.id, additive);
             }
 
             if (
               !additive &&
               !hitNode.locked &&
-              (activeTool === "select" || activeTool === "move")
+              (ctx.activeTool === "select" || ctx.activeTool === "move")
             ) {
-              const targetGrp = nodeGroupMapRef.current.get(hitNode.id) ?? null;
+              const targetGrp = ctx.nodeGroupMapRef.current.get(hitNode.id) ?? null;
               if (targetGrp) {
                 e.stopPropagation();
                 targetGrp.updateMatrixWorld(true);
@@ -691,7 +750,7 @@ export function DirectTransformHandles({
                   startHit: planeHit,
                 };
                 activePointerIdRef.current = e.pointerId;
-                setOrbitControlsEnabled(false);
+                ctx.setOrbitControlsEnabled(false);
                 try {
                   dom.setPointerCapture(e.pointerId);
                 } catch {
@@ -728,7 +787,7 @@ export function DirectTransformHandles({
         drag.startWorldQuat,
         drag.startLocalScale
       );
-      setOrbitControlsEnabled(true);
+      liveInteractionPropsRef.current.setOrbitControlsEnabled(true);
       setLiveBadge(null);
       setSnapGuides([]);
       setLivePreviewDims(null);
@@ -737,6 +796,7 @@ export function DirectTransformHandles({
     const handlePointerMove = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
+      const ctx = liveInteractionPropsRef.current;
 
       const raycaster = getClientRay(e.clientX, e.clientY, dom, camera);
       const hitPt = new THREE.Vector3();
@@ -748,46 +808,56 @@ export function DirectTransformHandles({
         let nz = drag.startWorldPos.z + deltaXZ.z;
         const ny = drag.startWorldPos.y;
 
-        if (snapEnabled) {
-          nx = snapLinearValue(nx, translationSnap, true);
-          nz = snapLinearValue(nz, translationSnap, true);
+        const snapActive = ctx.snapEnabled && !e.altKey;
+        if (e.altKey) {
           setSnapGuides([]);
         } else {
           const snapRes = computeAlignmentSnapXZ(
             nx,
             nz,
             ny,
-            nodes,
+            ctx.nodes,
             drag.targetNode.id,
-            0.16
+            0.16,
+            { width: ctx.halfW * 2, depth: ctx.halfD * 2 }
           );
-          nx = snapRes.x;
-          nz = snapRes.z;
+          if (snapActive && !snapRes.snappedTargetX) {
+            nx = snapLinearValue(nx, ctx.translationSnap, true);
+          } else {
+            nx = snapRes.x;
+          }
+          if (snapActive && !snapRes.snappedTargetZ) {
+            nz = snapLinearValue(nz, ctx.translationSnap, true);
+          } else {
+            nz = snapRes.z;
+          }
           setSnapGuides(snapRes.guides);
         }
 
         const nextWorldPos = new THREE.Vector3(nx, ny, nz);
         writeWorldTransformToObject(drag.targetObject, nextWorldPos, drag.startWorldQuat);
-        const unitShort = formatUnitShort(unitSystem);
+        const unitShort = formatUnitShort(ctx.unitSystem);
         setLiveBadge({
-          pos: [nx, ny + halfH + 0.35, nz],
-          text: `X ${nx.toFixed(2)}${unitShort}  Z ${nz.toFixed(2)}${unitShort}`,
+          pos: [nx, ny + ctx.halfH + 0.35, nz],
+          text: `X ${nx.toFixed(2)}${unitShort}  Z ${nz.toFixed(2)}${unitShort}${
+            e.altKey ? "  (No Snap)" : ""
+          }`,
         });
       } else if (drag.kind === "axis_move") {
         if (!raycaster.ray.intersectPlane(drag.dragPlane, hitPt)) return;
         const deltaVec = hitPt.sub(drag.startHit);
         let signedDist = deltaVec.dot(drag.axisWorld);
-        if (snapEnabled) {
-          signedDist = snapLinearValue(signedDist, translationSnap, true);
+        if (ctx.snapEnabled && !e.altKey) {
+          signedDist = snapLinearValue(signedDist, ctx.translationSnap, true);
         }
         const nextWorldPos = drag.startWorldPos
           .clone()
           .addScaledVector(drag.axisWorld, signedDist);
         writeWorldTransformToObject(drag.targetObject, nextWorldPos, drag.startWorldQuat);
 
-        const unitShort = formatUnitShort(unitSystem);
+        const unitShort = formatUnitShort(ctx.unitSystem);
         setLiveBadge({
-          pos: [nextWorldPos.x, nextWorldPos.y + halfH + 0.35, nextWorldPos.z],
+          pos: [nextWorldPos.x, nextWorldPos.y + ctx.halfH + 0.35, nextWorldPos.z],
           text: `${drag.axis.toUpperCase()} ${signedDist >= 0 ? "+" : ""}${signedDist.toFixed(2)}${unitShort}`,
         });
       } else if (drag.kind === "rotate_ring") {
@@ -809,9 +879,10 @@ export function DirectTransformHandles({
         }
 
         const rawDeg = THREE.MathUtils.radToDeg(deltaRad);
-        const finalDeg = snapEnabled
-          ? snapRotationDegrees(rawDeg, rotationSnapDeg, true)
-          : rawDeg;
+        const finalDeg =
+          ctx.snapEnabled && !e.altKey
+            ? snapRotationDegrees(rawDeg, ctx.rotationSnapDeg, true)
+            : rawDeg;
         drag.currentDeg = finalDeg;
 
         const qDelta = new THREE.Quaternion().setFromAxisAngle(
@@ -827,7 +898,7 @@ export function DirectTransformHandles({
         setLiveBadge({
           pos: [
             drag.pivotWorld.x,
-            drag.pivotWorld.y + halfH + 0.55,
+            drag.pivotWorld.y + ctx.halfH + 0.55,
             drag.pivotWorld.z,
           ],
           text: `${drag.axis.toUpperCase()} ${finalDeg.toFixed(0)}°`,
@@ -853,9 +924,9 @@ export function DirectTransformHandles({
           },
           handleDir: drag.dir,
           deltaLocal: { x: deltaLocal.x, y: deltaLocal.y, z: deltaLocal.z },
-          aspectLock: resizeAspectLock || e.shiftKey,
-          snapEnabled,
-          snapStep: translationSnap,
+          aspectLock: ctx.resizeAspectLock || e.shiftKey,
+          snapEnabled: ctx.snapEnabled && !e.altKey,
+          snapStep: ctx.translationSnap,
           // drag.baseCenterWorld is always the geometric bounding-box center (0.5 across extents);
           // nextWorldPos = nextWorldCenter - scaledCenterOffsetWorld preserves arbitrary node pivots.
           pivotRatioFromMin: { x: 0.5, y: 0.5, z: 0.5 },
@@ -895,7 +966,7 @@ export function DirectTransformHandles({
           previewLocalScale
         );
 
-        const unitShort = formatUnitShort(unitSystem);
+        const unitShort = formatUnitShort(ctx.unitSystem);
         setLiveBadge({
           pos: [
             nextWorldCenter.x,
@@ -912,7 +983,8 @@ export function DirectTransformHandles({
       if (!drag) return;
       dragRef.current = null;
       releaseCapture();
-      setOrbitControlsEnabled(true);
+      const ctx = liveInteractionPropsRef.current;
+      ctx.setOrbitControlsEnabled(true);
       setLiveBadge(null);
       setSnapGuides([]);
       setLivePreviewDims(null);
@@ -925,7 +997,7 @@ export function DirectTransformHandles({
           Math.abs(drag.nextDims.height - drag.baseDims.height) > 0.004 ||
           Math.abs(drag.nextDims.depth - drag.baseDims.depth) > 0.004;
         if (changedDims) {
-          onCommitResize(targetNode, drag.nextDims, {
+          ctx.onCommitResize(targetNode, drag.nextDims, {
             x: Number(targetObject.position.x.toFixed(4)),
             y: Number(targetObject.position.y.toFixed(4)),
             z: Number(targetObject.position.z.toFixed(4)),
@@ -958,7 +1030,7 @@ export function DirectTransformHandles({
       const p = targetObject.position;
       const q = targetObject.quaternion;
       const s = targetObject.scale;
-      onCommitTransform(
+      ctx.onCommitTransform(
         targetNode.id,
         {
           x: Number(p.x.toFixed(4)),
@@ -983,6 +1055,16 @@ export function DirectTransformHandles({
       cancelActiveDrag();
     };
 
+    const handleWindowBlur = () => {
+      cancelActiveDrag();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        cancelActiveDrag();
+      }
+    };
+
     const handleKeyDownCapture = (e: KeyboardEvent) => {
       if (e.key === "Escape" && dragRef.current) {
         e.preventDefault();
@@ -992,13 +1074,14 @@ export function DirectTransformHandles({
     };
 
     const handleDoubleClick = (e: MouseEvent) => {
-      if (pendingPlacementAsset) return;
+      const ctx = liveInteractionPropsRef.current;
+      if (ctx.pendingPlacementAsset) return;
       if (!useWorkspaceStore.getState().doubleClickFocusEnabled) return;
       const raycaster = getClientRay(e.clientX, e.clientY, dom, camera);
       const selectableGroups: THREE.Object3D[] = [];
-      for (const n of nodes) {
+      for (const n of ctx.nodes) {
         if (!n.visible || (n.nodeType !== "mesh" && n.nodeType !== "group")) continue;
-        const grp = nodeGroupMapRef.current.get(n.id);
+        const grp = ctx.nodeGroupMapRef.current.get(n.id);
         if (grp) selectableGroups.push(grp);
       }
       const hits = raycaster.intersectObjects(selectableGroups, true);
@@ -1008,8 +1091,8 @@ export function DirectTransformHandles({
         while (cur) {
           const nid = cur.userData?.starkNodeId;
           if (typeof nid === "string") {
-            onSelectNode(nid, false);
-            triggerCameraCommand("focus");
+            ctx.onSelectNode(nid, false);
+            ctx.triggerCameraCommand("focus");
             return;
           }
           cur = cur.parent;
@@ -1021,49 +1104,30 @@ export function DirectTransformHandles({
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
     window.addEventListener("pointercancel", handlePointerCancel);
+    window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("keydown", handleKeyDownCapture, { capture: true });
     dom.addEventListener("dblclick", handleDoubleClick);
 
     return () => {
+      cancelActiveDrag();
       dom.removeEventListener("pointerdown", handlePointerDownCapture, { capture: true });
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerCancel);
+      window.removeEventListener("blur", handleWindowBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("keydown", handleKeyDownCapture, { capture: true });
       dom.removeEventListener("dblclick", handleDoubleClick);
     };
-  }, [
-    activeTool,
-    camera,
-    dimensionLock,
-    getObjectWorldPose,
-    gl.domElement,
-    halfW,
-    halfH,
-    halfD,
-    nodeGroupMapRef,
-    nodes,
-    onCommitResize,
-    onCommitTransform,
-    onSelectNode,
-    pendingPlacementAsset,
-    resizeAspectLock,
-    restWorldDims,
-    rotationSnapDeg,
-    selectedNode,
-    selectedObject,
-    setOrbitControlsEnabled,
-    snapEnabled,
-    transformSpace,
-    translationSnap,
-    triggerCameraCommand,
-    unitSystem,
-    unscaledLocal,
-  ]);
+  }, [camera, gl.domElement]);
 
   // Synchronize gizmo transforms, proportional knob scale, screen anchor & dev diagnostics in 60fps useFrame
   useFrame(({ clock }) => {
     if (!selectedNode || !selectedObject) {
+      if (typeof window !== "undefined") {
+        (window as unknown as Record<string, unknown>).__STARK_INTERACTION_DEBUG__ = null;
+      }
       onScreenAnchorUpdate?.(null);
       if (onLiveDiagnosticsUpdate && lastDiagEmitRef.current !== -1) {
         lastDiagEmitRef.current = -1;
@@ -1107,6 +1171,37 @@ export function DirectTransformHandles({
         y: (-projected.y * 0.5 + 0.5) * size.height,
         visible: inFront,
       });
+    }
+
+    if (typeof window !== "undefined") {
+      const rect = gl.domElement.getBoundingClientRect();
+      const projectClient = (worldPt: THREE.Vector3) => {
+        const p = worldPt.clone().project(camera);
+        return {
+          x: Number((rect.left + (p.x * 0.5 + 0.5) * rect.width).toFixed(1)),
+          y: Number((rect.top + (-p.y * 0.5 + 0.5) * rect.height).toFixed(1)),
+        };
+      };
+      const handleCoords: Record<string, { x: number; y: number }> = {};
+      for (const [hid, kObj] of Object.entries(knobRefs.current)) {
+        if (kObj) {
+          const wp = new THREE.Vector3();
+          kObj.getWorldPosition(wp);
+          handleCoords[hid] = projectClient(wp);
+        }
+      }
+      (window as unknown as Record<string, unknown>).__STARK_INTERACTION_DEBUG__ = {
+        nodeId: selectedNode.id,
+        nodeName: selectedNode.name,
+        dragMode: dragRef.current?.kind ?? "idle",
+        worldCenter: {
+          x: Number(pose.worldCenter.x.toFixed(4)),
+          y: Number(pose.worldCenter.y.toFixed(4)),
+          z: Number(pose.worldCenter.z.toFixed(4)),
+        },
+        centerClient: projectClient(pose.worldCenter),
+        handles: handleCoords,
+      };
     }
 
     if (showInteractionDiagnostics && onLiveDiagnosticsUpdate) {
@@ -1157,7 +1252,7 @@ export function DirectTransformHandles({
     canManipulate &&
     !dimensionLock &&
     selectedNode.nodeType === "mesh" &&
-    (activeTool === "select" || activeTool === "scale");
+    (activeTool === "select" || activeTool === "scale" || activeTool === "push_pull");
   const showRotateControls =
     canManipulate && (activeTool === "select" || activeTool === "rotate");
 
@@ -1167,9 +1262,11 @@ export function DirectTransformHandles({
   const rotateKnobY = halfH + (showMoveArrows ? 0.92 : 0.48);
   const rotRadiusXZ = Math.max(0.65, Math.max(halfW, halfD) + 0.28);
   const visibleResizeHandles =
-    activeTool === "scale"
-      ? RESIZE_HANDLES
-      : RESIZE_HANDLES.filter((h) => h.kind === "corner");
+    activeTool === "push_pull"
+      ? RESIZE_HANDLES.filter((h) => h.kind === "face")
+      : activeTool === "scale"
+        ? RESIZE_HANDLES
+        : RESIZE_HANDLES.filter((h) => h.kind === "corner");
 
   const unitShort = formatUnitShort(unitSystem);
   const isCalibratedMetric =
@@ -1263,8 +1360,8 @@ export function DirectTransformHandles({
           })}
 
         {showDimensionsOverlay && !liveBadge && (
-          <Html position={[0, -halfH - 0.18, halfD + 0.12]} center>
-            <div className="pointer-events-none whitespace-nowrap rounded-full border border-stark-borderStrong bg-slate-950/90 px-2.5 py-0.5 font-mono text-[10px] text-slate-200 shadow-lg backdrop-blur-sm">
+          <Html position={[0, -halfH - 0.18, halfD + 0.12]} center zIndexRange={[10, 0]}>
+            <div className="pointer-events-none whitespace-nowrap rounded-full border border-stark-borderStrong bg-stark-surface/95 px-2.5 py-0.5 font-mono text-[10px] text-stark-text shadow-lg backdrop-blur-sm">
               {effectiveDims.width.toFixed(2)} × {effectiveDims.height.toFixed(2)} ×{" "}
               {effectiveDims.depth.toFixed(2)}{" "}
               {isCalibratedMetric ? unitShort : "u"}
@@ -1325,6 +1422,7 @@ export function DirectTransformHandles({
                     <meshBasicMaterial color={isHot ? "#fde047" : color} />
                   </mesh>
                   <Html
+                    zIndexRange={[10, 0]}
                     position={[
                       dir[0] * (len + 0.28),
                       dir[1] * (len + 0.28),
@@ -1436,24 +1534,46 @@ export function DirectTransformHandles({
       </group>
 
       {liveBadge && (
-        <Html position={liveBadge.pos} center>
-          <div className="pointer-events-none whitespace-nowrap rounded-full border border-amber-400 bg-slate-950/95 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200 shadow-xl">
+        <Html position={liveBadge.pos} center zIndexRange={[10, 0]}>
+          <div className="pointer-events-none whitespace-nowrap rounded-full border border-stark-warn bg-stark-surface/95 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-stark-warn shadow-xl">
             {liveBadge.text}
           </div>
         </Html>
       )}
 
       {snapGuides.map((g, idx) => (
-        <Line
-          key={`${g.axis}_${idx}`}
-          points={[g.from, g.to]}
-          color="#34d399"
-          lineWidth={1.75}
-          dashed
-          dashSize={0.18}
-          gapSize={0.1}
-          userData={{ isEditorHelper: true }}
-        />
+        <group key={`${g.axis}_${idx}`}>
+          <Line
+            points={[g.from, g.to]}
+            color={
+              g.kind === "equal"
+                ? "#f59e0b"
+                : g.kind === "edge"
+                  ? "#38bdf8"
+                  : "#34d399"
+            }
+            lineWidth={1.75}
+            dashed
+            dashSize={0.18}
+            gapSize={0.1}
+            userData={{ isEditorHelper: true }}
+          />
+          {g.label && (
+            <Html
+              position={[
+                (g.from[0] + g.to[0]) * 0.5,
+                Math.max(g.from[1], g.to[1]) + 0.14,
+                (g.from[2] + g.to[2]) * 0.5,
+              ]}
+              center
+              zIndexRange={[10, 0]}
+            >
+              <span className="pointer-events-none whitespace-nowrap rounded border border-amber-400/70 bg-slate-950/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-amber-300 shadow">
+                {g.label}
+              </span>
+            </Html>
+          )}
+        </group>
       ))}
     </group>
   );

@@ -44,6 +44,9 @@ router = APIRouter(tags=["package"])
 MAX_STARKPROJ_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_STARKPROJ_UNCOMPRESSED_BYTES = 150 * 1024 * 1024
 MAX_STARKPROJ_ENTRIES = 500
+MAX_STARKPROJ_JSON_BYTES = 25 * 1024 * 1024
+MAX_STARKPROJ_REP_BLOB_BYTES = 50 * 1024 * 1024
+ALLOWED_STARKPROJ_REP_FORMATS = {"glb", "gltf", "ply", "pcd", "obj", "stl", "json", "bin"}
 
 
 def _validate_zip_member_path(name: str) -> None:
@@ -55,12 +58,39 @@ def _validate_zip_member_path(name: str) -> None:
         )
     normalized = name.replace("\\", "/")
     parts = [p for p in normalized.split("/") if p]
-    if any(p in ("..", ".") for p in parts):
+    if not parts or any(p in ("..", ".") for p in parts) or (len(parts[0]) >= 2 and parts[0][1] == ":"):
         raise AppError(
             f"Path traversal sequence detected inside .starkproj archive: '{name}'.",
             code="ARCHIVE_PATH_TRAVERSAL",
             status_code=422,
         )
+
+
+def _read_zip_member_bounded(
+    zf: zipfile.ZipFile,
+    member_name: str,
+    *,
+    max_member_bytes: int,
+    remaining_budget: int,
+) -> tuple[bytes, int]:
+    """Stream-read a ZIP entry enforcing strict byte limits regardless of forged ZIP headers."""
+    limit = min(max_member_bytes, remaining_budget)
+    chunks: list[bytes] = []
+    total_read = 0
+    with zf.open(member_name, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > limit:
+                raise AppError(
+                    "Archive uncompressed payload exceeds security limit (150 MB total / 50 MB entry).",
+                    code="ARCHIVE_SIZE_LIMIT",
+                    status_code=422,
+                )
+            chunks.append(chunk)
+    return b"".join(chunks), remaining_budget - total_read
 
 
 @router.get(
@@ -214,7 +244,7 @@ async def import_starkproj_package(
     if membership.role not in ("owner", "editor"):
         raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
 
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(MAX_STARKPROJ_UPLOAD_BYTES + 1)
     if not raw_bytes or len(raw_bytes) > MAX_STARKPROJ_UPLOAD_BYTES:
         raise AppError(
             "Invalid or oversized .starkproj package (max 50 MB).",
@@ -235,6 +265,13 @@ async def import_starkproj_package(
         total_uncompressed = 0
         for info in infos:
             _validate_zip_member_path(info.filename)
+            # Reject UNIX symlinks inside uploaded archives
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                raise AppError(
+                    f"Symbolic link detected inside .starkproj archive: '{info.filename}'.",
+                    code="UNSAFE_ARCHIVE_SYMLINK",
+                    status_code=422,
+                )
             total_uncompressed += int(info.file_size or 0)
             if total_uncompressed > MAX_STARKPROJ_UNCOMPRESSED_BYTES:
                 raise AppError(
@@ -251,11 +288,32 @@ async def import_starkproj_package(
                 status_code=422,
             )
 
-        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-        if manifest.get("packageFormat") != "starkproj":
+        remaining_budget = MAX_STARKPROJ_UNCOMPRESSED_BYTES
+        manifest_bytes, remaining_budget = _read_zip_member_bounded(
+            zf,
+            "manifest.json",
+            max_member_bytes=MAX_STARKPROJ_JSON_BYTES,
+            remaining_budget=remaining_budget,
+        )
+        try:
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AppError("Corrupt manifest.json inside .starkproj package.", code="INVALID_STARKPROJ_MANIFEST", status_code=422) from exc
+        if not isinstance(manifest, dict) or manifest.get("packageFormat") != "starkproj":
             raise AppError("Unsupported archive packageFormat.", code="INVALID_STARKPROJ_MANIFEST", status_code=422)
 
-        scene_payload = json.loads(zf.read("scene.json").decode("utf-8"))
+        scene_bytes, remaining_budget = _read_zip_member_bounded(
+            zf,
+            "scene.json",
+            max_member_bytes=MAX_STARKPROJ_JSON_BYTES,
+            remaining_budget=remaining_budget,
+        )
+        try:
+            scene_payload = json.loads(scene_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AppError("Corrupt scene.json inside .starkproj package.", code="INVALID_STARKPROJ_SCENE", status_code=422) from exc
+        if not isinstance(scene_payload, dict):
+            raise AppError("Invalid scene.json structure inside .starkproj package.", code="INVALID_STARKPROJ_SCENE", status_code=422)
         incoming_nodes: list[dict[str, Any]] = list(scene_payload.get("nodes") or [])
         incoming_reps: list[dict[str, Any]] = list(scene_payload.get("representations") or [])
 
@@ -270,8 +328,19 @@ async def import_starkproj_package(
             if not old_rep_id or not arch_path or arch_path not in names:
                 continue
             _validate_zip_member_path(arch_path)
-            blob = zf.read(arch_path)
-            ext = str(rep_spec.get("format") or "glb").lower()
+            ext = str(rep_spec.get("format") or "glb").strip().lower()
+            if ext not in ALLOWED_STARKPROJ_REP_FORMATS:
+                raise AppError(
+                    f"Unsupported representation format '{ext}' inside .starkproj package.",
+                    code="INVALID_REPRESENTATION_FORMAT",
+                    status_code=422,
+                )
+            blob, remaining_budget = _read_zip_member_bounded(
+                zf,
+                arch_path,
+                max_member_bytes=MAX_STARKPROJ_REP_BLOB_BYTES,
+                remaining_budget=remaining_budget,
+            )
             sha = hashlib.sha256(blob).hexdigest()
             new_asset_id = uuid.uuid4()
             storage_key = f"projects/{project.id}/packages/{new_asset_id}.{ext}"

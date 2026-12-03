@@ -1,6 +1,7 @@
 "use client";
 
 import type { AIProposal } from "@stark/operation-schema";
+import type { SceneNode } from "@stark/scene-schema";
 import { create } from "zustand";
 
 export type DashboardViewMode = "grid" | "list";
@@ -15,7 +16,7 @@ export type WorkspaceLeftTab =
   | "uploads"
   | "my_assets";
 export type WorkspaceInteractionMode = "simple" | "advanced";
-export type WorkspaceRightTab = "inspector" | "ai";
+export type WorkspaceRightTab = "inspector" | "ai" | "comments";
 export type WorkspaceCenterTab =
   | "viewport"
   | "gallery"
@@ -27,6 +28,7 @@ export type WorkspaceTool =
   | "move"
   | "rotate"
   | "scale"
+  | "push_pull"
   | "lasso"
   | "box"
   | "crop"
@@ -45,6 +47,37 @@ export interface PendingPlacementAsset {
   modelUrl: string;
   dimensions: { width: number; height: number; depth: number };
   variantId?: string | null;
+  defaultPlacementMode?: PlacementSurfaceMode;
+  rotationOffsetDeg?: number;
+}
+
+export type LibraryQuickFilter =
+  | "all"
+  | "favorites"
+  | "recent"
+  | "popular"
+  | "new"
+  | "user_uploads";
+
+export type LibrarySortOption =
+  | "popular"
+  | "recently_used"
+  | "most_used"
+  | "favorites"
+  | "name_asc"
+  | "name_desc"
+  | "newest";
+
+export interface LibrarySearchState {
+  q: string;
+  category: string;
+  subcategory: string;
+  assetType: string;
+  license: string;
+  format: string;
+  quickFilter: LibraryQuickFilter;
+  sort: LibrarySortOption;
+  page: number;
 }
 
 export type PlacementSurfaceMode = "surface" | "ground" | "wall";
@@ -67,6 +100,29 @@ export type AssetSortField =
 export type AssetQualityFilter = "all" | "good" | "issues";
 
 export type CameraMode = "perspective" | "orthographic";
+export type ViewportViewMode = "3d" | "2d" | "split";
+export type Plan2DTool =
+  | "select"
+  | "pan"
+  | "wall"
+  | "room"
+  | "polygon_room"
+  | "door"
+  | "window"
+  | "opening"
+  | "column"
+  | "stair"
+  | "measure"
+  | "annotate"
+  | "delete";
+
+export interface FloorLevelDefinition {
+  level: number;
+  name: string;
+  elevation: number;
+  height: number;
+  visible: boolean;
+}
 export type CameraPresetType =
   | "reset"
   | "focus"
@@ -144,6 +200,21 @@ interface WorkspaceUiState {
   saveTemplateModalOpen: boolean;
   importModelModalOpen: boolean;
   saveAsAssetModalOpen: boolean;
+  editingMasterComponent: {
+    assetDefinitionId: string;
+    projectId: string;
+    nodeId?: string;
+  } | null;
+  draggedMaterialPreview: {
+    nodeId: string;
+    nodeName: string;
+    slotName: string;
+    materialName: string;
+  } | null;
+  pendingDragMaterialMeta: {
+    materialId?: string;
+    name: string;
+  } | null;
   nodeMaterialMeta: Record<string, { slots: string[]; hasUvs: boolean }>;
   rightTab: WorkspaceRightTab;
   centerTab: WorkspaceCenterTab;
@@ -153,8 +224,38 @@ interface WorkspaceUiState {
   showAxes: boolean;
   showBoundingBoxes: boolean;
   showCameras: boolean;
+  showRuler: boolean;
+  workplaneEnabled: boolean;
+  workplaneElevation: number;
+  shareModalOpen: boolean;
+  presentationModalOpen: boolean;
+  viewportCaptureRequestSeq: number;
+  lastCapturedRenderDataUrl: string | null;
+  cameraPoseLive: {
+    position: { x: number; y: number; z: number };
+    target: { x: number; y: number; z: number };
+    fov: number;
+  };
+  cameraGotoCommand: {
+    position: { x: number; y: number; z: number };
+    target: { x: number; y: number; z: number };
+    fov?: number;
+    seq: number;
+  } | null;
 
   // 3D Viewport camera & representation display settings
+  viewportViewMode: ViewportViewMode;
+  plan2dTool: Plan2DTool;
+  plan2dWallHeight: number;
+  plan2dWallThickness: number;
+  plan2dWallMaterial: string;
+  plan2dFloorMaterial: string;
+  plan2dIncludeCeiling: boolean;
+  plan2dAngleSnap: boolean;
+  plan2dDoorSwing: "inward_right" | "inward_left" | "outward_right" | "outward_left";
+  plan2dShowGhostFloors: boolean;
+  floorLevels: FloorLevelDefinition[];
+  activeFloorLevel: number;
   cameraMode: CameraMode;
   cameraPosition: { x: number; y: number; z: number };
   cameraAxisCommand: {
@@ -181,9 +282,19 @@ interface WorkspaceUiState {
   selectedNodeId: string | null;
   selectedNodeIds: string[];
   clipboardNodeIds: string[];
+  clipboardSnapshots: SceneNode[];
+  duplicateStepState: {
+    sourceIdsKey: string;
+    stepIndex: number;
+    delta: { x: number; y: number; z: number };
+  } | null;
+  replaceTargetNodeId: string | null;
+  replaceTargetScope: "single" | "all";
+  replaceSourceAssetDefId: string | null;
   pendingPlacementAsset: PendingPlacementAsset | null;
   placementSurfaceMode: PlacementSurfaceMode;
   modelLodLevel: ModelLodLevel;
+  librarySearchState: LibrarySearchState;
   surfaceSnapEnabled: boolean;
   resizeAspectLock: boolean;
   dimensionLock: boolean;
@@ -218,6 +329,8 @@ interface WorkspaceUiState {
   saveError: string | null;
   lastSavedAt: number | null;
   activeProposalPreview: AIProposal | null;
+  activeVariationPreviewIndex: number | null;
+  aiDraftByProject: Record<string, string>;
 
   setViewMode: (mode: DashboardViewMode) => void;
   setDashboardSection: (section: DashboardSection) => void;
@@ -250,20 +363,70 @@ interface WorkspaceUiState {
   setSaveTemplateModalOpen: (open: boolean) => void;
   setImportModelModalOpen: (open: boolean) => void;
   setSaveAsAssetModalOpen: (open: boolean) => void;
+  setEditingMasterComponent: (
+    target: {
+      assetDefinitionId: string;
+      projectId: string;
+      nodeId?: string;
+    } | null
+  ) => void;
+  setDraggedMaterialPreview: (
+    preview: {
+      nodeId: string;
+      nodeName: string;
+      slotName: string;
+      materialName: string;
+    } | null
+  ) => void;
+  setPendingDragMaterialMeta: (
+    meta: { materialId?: string; name: string } | null
+  ) => void;
   setNodeMaterialMeta: (
     nodeId: string,
     meta: { slots: string[]; hasUvs: boolean }
   ) => void;
   setRightTab: (tab: WorkspaceRightTab) => void;
   setCenterTab: (tab: WorkspaceCenterTab) => void;
-  setActiveProposalPreview: (proposal: AIProposal | null) => void;
+  setActiveProposalPreview: (proposal: AIProposal | null, variationIndex?: number | null) => void;
+  setAiDraft: (projectId: string, draft: string) => void;
   setBottomTab: (tab: WorkspaceBottomTab) => void;
   setActiveTool: (tool: WorkspaceTool) => void;
   toggleGrid: () => void;
   toggleAxes: () => void;
   toggleBoundingBoxes: () => void;
   toggleCameras: () => void;
+  toggleRuler: () => void;
+  setWorkplaneEnabled: (enabled: boolean) => void;
+  setWorkplaneElevation: (elevation: number) => void;
+  setShareModalOpen: (open: boolean) => void;
+  setPresentationModalOpen: (open: boolean) => void;
+  triggerViewportCapture: () => void;
+  setLastCapturedRenderDataUrl: (url: string | null) => void;
+  setCameraPoseLive: (pose: {
+    position: { x: number; y: number; z: number };
+    target: { x: number; y: number; z: number };
+    fov: number;
+  }) => void;
+  triggerCameraGoto: (pose: {
+    position: { x: number; y: number; z: number };
+    target: { x: number; y: number; z: number };
+    fov?: number;
+  }) => void;
 
+  setViewportViewMode: (mode: ViewportViewMode) => void;
+  setPlan2dTool: (tool: Plan2DTool) => void;
+  setPlan2dWallHeight: (height: number) => void;
+  setPlan2dWallThickness: (thickness: number) => void;
+  setPlan2dWallMaterial: (material: string) => void;
+  setPlan2dFloorMaterial: (material: string) => void;
+  setPlan2dIncludeCeiling: (enabled: boolean) => void;
+  setPlan2dAngleSnap: (enabled: boolean) => void;
+  setPlan2dDoorSwing: (swing: "inward_right" | "inward_left" | "outward_right" | "outward_left") => void;
+  setPlan2dShowGhostFloors: (enabled: boolean) => void;
+  setActiveFloorLevel: (level: number) => void;
+  addFloorLevel: (direction?: "above" | "basement") => number;
+  toggleFloorLevelVisibility: (level: number) => void;
+  updateFloorLevel: (level: number, patch: Partial<Omit<FloorLevelDefinition, "level">>) => void;
   setCameraMode: (mode: CameraMode) => void;
   setCameraAxisPosition: (axis: "x" | "y" | "z", value: number) => void;
   clearCameraAxisCommand: () => void;
@@ -289,9 +452,25 @@ interface WorkspaceUiState {
   selectAllNodes: (nodeIds: string[]) => void;
   invertSelectedNodes: (allNodeIds: string[]) => void;
   setClipboardNodeIds: (nodeIds: string[]) => void;
+  setClipboardSnapshots: (snapshots: SceneNode[]) => void;
+  setDuplicateStepState: (
+    state: {
+      sourceIdsKey: string;
+      stepIndex: number;
+      delta: { x: number; y: number; z: number };
+    } | null
+  ) => void;
+  setReplaceTargetNodeId: (
+    nodeId: string | null,
+    scope?: "single" | "all",
+    sourceAssetDefId?: string | null
+  ) => void;
   setPendingPlacementAsset: (asset: PendingPlacementAsset | null) => void;
+  rotatePendingPlacement: (deltaDeg?: number) => void;
   setPlacementSurfaceMode: (mode: PlacementSurfaceMode) => void;
   setModelLodLevel: (lod: ModelLodLevel) => void;
+  setLibrarySearchState: (patch: Partial<LibrarySearchState>) => void;
+  resetLibrarySearchState: () => void;
   setSurfaceSnapEnabled: (enabled: boolean) => void;
   setResizeAspectLock: (locked: boolean) => void;
   setDimensionLock: (locked: boolean) => void;
@@ -395,16 +574,49 @@ export const useWorkspaceStore = create<WorkspaceUiState>((set) => ({
   saveTemplateModalOpen: false,
   importModelModalOpen: false,
   saveAsAssetModalOpen: false,
+  editingMasterComponent: null,
+  draggedMaterialPreview: null,
+  pendingDragMaterialMeta: null,
   nodeMaterialMeta: {},
   rightTab: "inspector",
   centerTab: "viewport",
+  activeProposalPreview: null,
+  activeVariationPreviewIndex: null,
+  aiDraftByProject: {},
   bottomTab: "processing",
   activeTool: "select",
   showGrid: true,
   showAxes: false,
   showBoundingBoxes: false,
   showCameras: false,
+  showRuler: false,
+  workplaneEnabled: false,
+  workplaneElevation: 0,
+  shareModalOpen: false,
+  presentationModalOpen: false,
+  viewportCaptureRequestSeq: 0,
+  lastCapturedRenderDataUrl: null,
+  cameraPoseLive: {
+    position: { x: 4.5, y: 3.2, z: 5.5 },
+    target: { x: 0, y: 0.4, z: 0 },
+    fov: 45,
+  },
+  cameraGotoCommand: null,
 
+  viewportViewMode: "3d",
+  plan2dTool: "select",
+  plan2dWallHeight: 2.8,
+  plan2dWallThickness: 0.18,
+  plan2dWallMaterial: "painted_wall",
+  plan2dFloorMaterial: "oak_floor",
+  plan2dIncludeCeiling: false,
+  plan2dAngleSnap: true,
+  plan2dDoorSwing: "inward_right",
+  plan2dShowGhostFloors: true,
+  floorLevels: [
+    { level: 0, name: "Ground Floor", elevation: 0.0, height: 3.0, visible: true },
+  ],
+  activeFloorLevel: 0,
   cameraMode: "perspective",
   cameraPosition: { x: 4.5, y: 3.2, z: 5.5 },
   cameraAxisCommand: null,
@@ -425,9 +637,25 @@ export const useWorkspaceStore = create<WorkspaceUiState>((set) => ({
   selectedNodeId: null,
   selectedNodeIds: [],
   clipboardNodeIds: [],
+  clipboardSnapshots: [],
+  duplicateStepState: null,
+  replaceTargetNodeId: null,
+  replaceTargetScope: "single",
+  replaceSourceAssetDefId: null,
   pendingPlacementAsset: null,
   placementSurfaceMode: "surface",
   modelLodLevel: "high",
+  librarySearchState: {
+    q: "",
+    category: "all",
+    subcategory: "all",
+    assetType: "all",
+    license: "all",
+    format: "all",
+    quickFilter: "all",
+    sort: "popular",
+    page: 1,
+  },
   surfaceSnapEnabled: true,
   resizeAspectLock: false,
   dimensionLock: false,
@@ -460,7 +688,6 @@ export const useWorkspaceStore = create<WorkspaceUiState>((set) => ({
   saveStatus: "saved",
   saveError: null,
   lastSavedAt: null,
-  activeProposalPreview: null,
 
   setViewMode: (viewMode) =>
     set((s) => {
@@ -619,13 +846,24 @@ export const useWorkspaceStore = create<WorkspaceUiState>((set) => ({
     set({ importModelModalOpen }),
   setSaveAsAssetModalOpen: (saveAsAssetModalOpen) =>
     set({ saveAsAssetModalOpen }),
+  setEditingMasterComponent: (editingMasterComponent) =>
+    set({ editingMasterComponent }),
+  setDraggedMaterialPreview: (draggedMaterialPreview) =>
+    set({ draggedMaterialPreview }),
+  setPendingDragMaterialMeta: (pendingDragMaterialMeta) =>
+    set({ pendingDragMaterialMeta }),
   setNodeMaterialMeta: (nodeId, meta) =>
     set((s) => ({
       nodeMaterialMeta: { ...s.nodeMaterialMeta, [nodeId]: meta },
     })),
   setRightTab: (rightTab) => set({ rightTab }),
   setCenterTab: (centerTab) => set({ centerTab }),
-  setActiveProposalPreview: (activeProposalPreview) => set({ activeProposalPreview }),
+  setActiveProposalPreview: (activeProposalPreview, variationIndex = null) =>
+    set({ activeProposalPreview, activeVariationPreviewIndex: variationIndex }),
+  setAiDraft: (projectId, draft) =>
+    set((s) => ({
+      aiDraftByProject: { ...s.aiDraftByProject, [projectId]: draft },
+    })),
   setBottomTab: (bottomTab) => set({ bottomTab }),
   setActiveTool: (activeTool) => set({ activeTool }),
   toggleGrid: () => set((s) => ({ showGrid: !s.showGrid })),
@@ -633,7 +871,94 @@ export const useWorkspaceStore = create<WorkspaceUiState>((set) => ({
   toggleBoundingBoxes: () =>
     set((s) => ({ showBoundingBoxes: !s.showBoundingBoxes })),
   toggleCameras: () => set((s) => ({ showCameras: !s.showCameras })),
+  toggleRuler: () => set((s) => ({ showRuler: !s.showRuler })),
+  setWorkplaneEnabled: (workplaneEnabled) => set({ workplaneEnabled }),
+  setWorkplaneElevation: (workplaneElevation) => set({ workplaneElevation }),
+  setShareModalOpen: (shareModalOpen) => set({ shareModalOpen }),
+  setPresentationModalOpen: (presentationModalOpen) =>
+    set({ presentationModalOpen }),
+  triggerViewportCapture: () =>
+    set((s) => ({ viewportCaptureRequestSeq: s.viewportCaptureRequestSeq + 1 })),
+  setLastCapturedRenderDataUrl: (lastCapturedRenderDataUrl) =>
+    set({ lastCapturedRenderDataUrl }),
+  setCameraPoseLive: (cameraPoseLive) => set({ cameraPoseLive }),
+  triggerCameraGoto: (pose) =>
+    set((s) => ({
+      cameraGotoCommand: {
+        ...pose,
+        seq: (s.cameraGotoCommand?.seq ?? 0) + 1,
+      },
+    })),
 
+  setViewportViewMode: (viewportViewMode) => set({ viewportViewMode }),
+  setPlan2dTool: (plan2dTool) => set({ plan2dTool }),
+  setPlan2dWallHeight: (plan2dWallHeight) => set({ plan2dWallHeight }),
+  setPlan2dWallThickness: (plan2dWallThickness) => set({ plan2dWallThickness }),
+  setPlan2dWallMaterial: (plan2dWallMaterial) => set({ plan2dWallMaterial }),
+  setPlan2dFloorMaterial: (plan2dFloorMaterial) => set({ plan2dFloorMaterial }),
+  setPlan2dIncludeCeiling: (plan2dIncludeCeiling) => set({ plan2dIncludeCeiling }),
+  setPlan2dAngleSnap: (plan2dAngleSnap) => set({ plan2dAngleSnap }),
+  setPlan2dDoorSwing: (plan2dDoorSwing) => set({ plan2dDoorSwing }),
+  setPlan2dShowGhostFloors: (plan2dShowGhostFloors) => set({ plan2dShowGhostFloors }),
+  setActiveFloorLevel: (level) =>
+    set((s) => {
+      const exists = s.floorLevels.some((f) => f.level === level);
+      if (exists) return { activeFloorLevel: level };
+      const elev = Number((level * 3.0).toFixed(2));
+      const label = level < 0 ? `Basement ${Math.abs(level)}` : level === 0 ? "Ground Floor" : `Floor ${level}`;
+      const next = [...s.floorLevels, { level, name: label, elevation: elev, height: 3.0, visible: true }].sort(
+        (a, b) => a.level - b.level
+      );
+      return { floorLevels: next, activeFloorLevel: level };
+    }),
+  addFloorLevel: (direction = "above") => {
+    let createdLevel = 1;
+    set((s) => {
+      const existing = s.floorLevels;
+      if (direction === "basement") {
+        const minLvl = Math.min(0, ...existing.map((f) => f.level));
+        createdLevel = minLvl - 1;
+        const elev = Number((createdLevel * 3.0).toFixed(2));
+        const next = [
+          ...existing,
+          {
+            level: createdLevel,
+            name: createdLevel === -1 ? "Basement" : `Basement ${Math.abs(createdLevel)}`,
+            elevation: elev,
+            height: 2.8,
+            visible: true,
+          },
+        ].sort((a, b) => a.level - b.level);
+        return { floorLevels: next, activeFloorLevel: createdLevel };
+      }
+      const maxLvl = Math.max(0, ...existing.map((f) => f.level));
+      createdLevel = maxLvl + 1;
+      const topFloor = existing.find((f) => f.level === maxLvl);
+      const elev = Number(((topFloor?.elevation ?? 0) + (topFloor?.height ?? 3.0)).toFixed(2));
+      const next = [
+        ...existing,
+        {
+          level: createdLevel,
+          name: `Floor ${createdLevel}`,
+          elevation: elev,
+          height: 3.0,
+          visible: true,
+        },
+      ].sort((a, b) => a.level - b.level);
+      return { floorLevels: next, activeFloorLevel: createdLevel };
+    });
+    return createdLevel;
+  },
+  toggleFloorLevelVisibility: (level) =>
+    set((s) => ({
+      floorLevels: s.floorLevels.map((f) =>
+        f.level === level ? { ...f, visible: !f.visible } : f
+      ),
+    })),
+  updateFloorLevel: (level, patch) =>
+    set((s) => ({
+      floorLevels: s.floorLevels.map((f) => (f.level === level ? { ...f, ...patch } : f)),
+    })),
   setCameraMode: (cameraMode) => set({ cameraMode }),
   setCameraAxisPosition: (axis, value) =>
     set((s) => {
@@ -788,11 +1113,69 @@ export const useWorkspaceStore = create<WorkspaceUiState>((set) => ({
       };
     }),
   setClipboardNodeIds: (clipboardNodeIds) => set({ clipboardNodeIds }),
+  setClipboardSnapshots: (clipboardSnapshots) =>
+    set({
+      clipboardSnapshots,
+      clipboardNodeIds: clipboardSnapshots.map((n) => n.id),
+    }),
+  setDuplicateStepState: (duplicateStepState) => set({ duplicateStepState }),
+  setReplaceTargetNodeId: (
+    replaceTargetNodeId,
+    scope = "single",
+    sourceAssetDefId = null
+  ) =>
+    set((s) => ({
+      replaceTargetNodeId,
+      replaceTargetScope: replaceTargetNodeId ? scope : "single",
+      replaceSourceAssetDefId: replaceTargetNodeId ? sourceAssetDefId : null,
+      ...(replaceTargetNodeId
+        ? { leftTab: "elements", leftPanelOpen: true }
+        : {}),
+      pendingPlacementAsset: replaceTargetNodeId ? null : s.pendingPlacementAsset,
+    })),
   setPendingPlacementAsset: (pendingPlacementAsset) =>
-    set({ pendingPlacementAsset }),
+    set(() => ({
+      pendingPlacementAsset,
+      ...(pendingPlacementAsset?.defaultPlacementMode
+        ? { placementSurfaceMode: pendingPlacementAsset.defaultPlacementMode }
+        : {}),
+    })),
+  rotatePendingPlacement: (deltaDeg = 90) =>
+    set((s) => {
+      if (!s.pendingPlacementAsset) return s;
+      const cur = s.pendingPlacementAsset.rotationOffsetDeg ?? 0;
+      const nextDeg = (((cur + deltaDeg) % 360) + 360) % 360;
+      return {
+        pendingPlacementAsset: {
+          ...s.pendingPlacementAsset,
+          rotationOffsetDeg: nextDeg,
+        },
+      };
+    }),
   setPlacementSurfaceMode: (placementSurfaceMode) =>
     set({ placementSurfaceMode }),
   setModelLodLevel: (modelLodLevel) => set({ modelLodLevel }),
+  setLibrarySearchState: (patch) =>
+    set((s) => ({
+      librarySearchState: {
+        ...s.librarySearchState,
+        ...patch,
+      },
+    })),
+  resetLibrarySearchState: () =>
+    set({
+      librarySearchState: {
+        q: "",
+        category: "all",
+        subcategory: "all",
+        assetType: "all",
+        license: "all",
+        format: "all",
+        quickFilter: "all",
+        sort: "popular",
+        page: 1,
+      },
+    }),
   setSurfaceSnapEnabled: (surfaceSnapEnabled) => set({ surfaceSnapEnabled }),
   setResizeAspectLock: (resizeAspectLock) => set({ resizeAspectLock }),
   setDimensionLock: (dimensionLock) => set({ dimensionLock }),

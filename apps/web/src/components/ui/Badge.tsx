@@ -11,7 +11,7 @@ interface BadgeProps {
 const TONE_CLASSES: Record<BadgeTone, string> = {
   neutral: "border-stark-borderStrong bg-stark-elevated text-stark-muted",
   accent: "border-stark-accent/40 bg-stark-accentMuted/45 text-stark-accent",
-  info: "border-blue-500/40 bg-blue-500/15 text-blue-300",
+  info: "border-blue-500/40 bg-blue-500/15 text-blue-700 dark:text-blue-300",
   ok: "border-stark-ok/40 bg-stark-ok/10 text-stark-ok",
   warn: "border-stark-warn/40 bg-stark-warn/10 text-stark-warn",
   fault: "border-stark-fault/40 bg-stark-fault/10 text-stark-fault",

@@ -14,10 +14,13 @@ venv/
 .ruff_cache/
 .mypy_cache/
 
-# Next.js
+# Next.js & Playwright
 apps/web/.next/
 apps/web/out/
 apps/web/next-env.d.ts
+apps/web/playwright-report/
+apps/web/test-results/
+backups/
 
 # Environment files
 .env

@@ -191,7 +191,7 @@ export function CameraAxisSliders() {
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
-      className="pointer-events-auto w-[236px] rounded-starkMd border border-stark-borderStrong bg-slate-950/90 shadow-lg backdrop-blur-md"
+      className="pointer-events-auto w-[236px] rounded-starkMd border border-stark-borderStrong bg-stark-surface/95 shadow-lg backdrop-blur-md"
     >
       <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
         <button

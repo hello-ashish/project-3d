@@ -96,6 +96,8 @@ def build_compact_scene_context(
     *,
     selected_node_ids: list[UUID] | None = None,
     selected_point_indices: list[int] | None = None,
+    user_id: UUID | None = None,
+    context_scope: str = "auto",
 ) -> dict[str, Any]:
     """Assemble compact structured scene metadata for AI reasoning without raw point arrays."""
     nodes = list(
@@ -200,28 +202,142 @@ def build_compact_scene_context(
     from app.services.library_catalog import ensure_library_seeded
     from app.services.material_library import MATERIAL_LIBRARY
 
+    from sqlalchemy import or_
+
     ensure_library_seeded(db)
     catalog_rows = list(
         db.scalars(
             select(AssetDefinitionModel)
-            .where(AssetDefinitionModel.is_active.is_(True))
+            .where(
+                AssetDefinitionModel.is_active.is_(True),
+                AssetDefinitionModel.is_public.is_(True),
+            )
             .order_by(asc(AssetDefinitionModel.slug))
         ).all()
     )
+    reusable_rows: list[AssetDefinitionModel] = []
+    if user_id is not None:
+        reusable_rows = list(
+            db.scalars(
+                select(AssetDefinitionModel)
+                .where(
+                    AssetDefinitionModel.is_active.is_(True),
+                    AssetDefinitionModel.owner_id == user_id,
+                    or_(
+                        AssetDefinitionModel.source_kind == "personal",
+                        AssetDefinitionModel.source_kind == "imported",
+                        AssetDefinitionModel.is_public.is_(False),
+                    ),
+                )
+                .order_by(desc(AssetDefinitionModel.updated_at))
+                .limit(40)
+            ).all()
+        )
+
+    # Extract compact architectural context: room boundaries, wall relationships, floor levels, selected details
+    wall_relationships: list[dict[str, Any]] = []
+    door_window_hosts: list[dict[str, Any]] = []
+    floor_levels_set: set[float] = {0.0}
+    env_min_x, env_min_z = float("inf"), float("inf")
+    env_max_x, env_max_z = float("-inf"), float("-inf")
+    instance_counts: dict[str, int] = {}
+    for ns in node_summaries:
+        ad = ns.get("assetDefinitionId")
+        if ad:
+            instance_counts[str(ad)] = instance_counts.get(str(ad), 0) + 1
+
+    for ns in node_summaries:
+        slug = str(ns.get("librarySlug") or "")
+        wb = ns.get("worldBounds")
+        if wb and (slug.startswith("arch.") or ns.get("nodeType") == "mesh"):
+            env_min_x = min(env_min_x, float(wb["min"]["x"]))
+            env_min_z = min(env_min_z, float(wb["min"]["z"]))
+            env_max_x = max(env_max_x, float(wb["max"]["x"]))
+            env_max_z = max(env_max_z, float(wb["max"]["z"]))
+        tr = (ns.get("transform") or {}).get("translation") or {}
+        if slug in ("arch.floor", "arch.wall", "arch.interior_wall"):
+            floor_levels_set.add(round(float(tr.get("y", 0.0)), 2))
+        if slug in ("arch.wall", "arch.interior_wall"):
+            cfg = ns.get("parametricConfig") or {}
+            openings = list(cfg.get("openings") or [])
+            wall_relationships.append(
+                {
+                    "wallId": ns["id"],
+                    "name": ns["name"],
+                    "length": cfg.get("length"),
+                    "height": cfg.get("height"),
+                    "thickness": cfg.get("thickness"),
+                    "openingsCount": len(openings),
+                }
+            )
+            for op in openings:
+                door_window_hosts.append(
+                    {
+                        "hostWallId": ns["id"],
+                        "hostWallName": ns["name"],
+                        "openingType": op.get("type"),
+                        "xOffset": op.get("xOffset"),
+                        "width": op.get("width"),
+                    }
+                )
+
+    room_boundaries = (
+        {
+            "minX": round(env_min_x, 3),
+            "maxX": round(env_max_x, 3),
+            "minZ": round(env_min_z, 3),
+            "maxZ": round(env_max_z, 3),
+            "width": round(env_max_x - env_min_x, 3),
+            "depth": round(env_max_z - env_min_z, 3),
+        }
+        if env_min_x < float("inf")
+        else None
+    )
+
+    selected_details = [
+        {
+            "id": ns["id"],
+            "name": ns["name"],
+            "nodeType": ns["nodeType"],
+            "librarySlug": ns.get("librarySlug"),
+            "assetDefinitionId": ns.get("assetDefinitionId"),
+            "instanceCountInScene": instance_counts.get(str(ns.get("assetDefinitionId")), 1)
+            if ns.get("assetDefinitionId")
+            else 1,
+            "dimensions": ns.get("dimensions"),
+            "parametricConfig": ns.get("parametricConfig"),
+            "materialOverrides": ns.get("materialOverrides"),
+            "parentId": ns.get("parentId"),
+        }
+        for ns in node_summaries
+        if ns.get("selected")
+    ]
+    scene_meta = scene.metadata_json or {}
 
     return {
         "projectId": str(project.id),
         "projectName": project.name,
         "projectCategory": project.category,
         "unitSystem": project.unit_system,
+        "contextScope": context_scope,
         "scaleStatus": scale_status,
         "sceneId": str(scene.id),
         "sceneName": scene.name,
         "sceneVersionSequence": current_seq,
         "coordinateConvention": scene.coordinate_convention,
         "selectedNodeIds": [str(x) for x in (selected_node_ids or [])],
+        "selectedObjectDetails": selected_details,
         "selectedPointCount": len(selected_point_indices or []),
         "selectedPointIndices": (selected_point_indices or [])[:5000],
+        "roomBoundaries": room_boundaries,
+        "wallRelationships": wall_relationships,
+        "doorWindowHosts": door_window_hosts,
+        "floorLevels": sorted(floor_levels_set),
+        "projectPreferences": {
+            "unitSystem": project.unit_system,
+            "activeDesignKitId": scene_meta.get("activeDesignKitId"),
+            "projectStyle": scene_meta.get("projectStyle"),
+        },
         "nodes": node_summaries,
         "catalogAssets": [
             {
@@ -240,6 +356,18 @@ def build_compact_scene_context(
                 ],
             }
             for a in catalog_rows
+        ],
+        "reusableComponents": [
+            {
+                "id": str(a.id),
+                "slug": a.slug,
+                "name": a.name,
+                "category": a.category_id or a.category,
+                "version": a.version,
+                "defaultDimensions": a.default_dimensions,
+                "tags": (a.tags or [])[:6],
+            }
+            for a in reusable_rows
         ],
         "availableMaterials": [
             {"id": m["id"], "name": m["name"], "category": m["category"]}

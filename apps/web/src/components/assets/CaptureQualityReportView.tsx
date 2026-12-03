@@ -105,13 +105,13 @@ export function CaptureQualityReportView({
                 )}
 
               {summary.totalAssets < 3 && summary.totalAssets > 0 && (
-                <div className="flex items-start gap-2.5 rounded-starkMd border border-stark-fault/40 bg-stark-fault/10 p-3 text-xs text-red-200">
+                <div className="flex items-start gap-2.5 rounded-starkMd border border-stark-fault/40 bg-stark-fault/10 p-3 text-xs text-stark-fault">
                   <XOctagon className="mt-0.5 h-4 w-4 shrink-0 text-stark-fault" />
                   <div>
                     <div className="font-semibold text-stark-fault">
                       Reconstruction Blocker
                     </div>
-                    <p className="mt-0.5 text-red-200/85">
+                    <p className="mt-0.5 opacity-90">
                       At least 3 overlapping source photos are required before running 3D photogrammetry reconstruction.
                     </p>
                   </div>
@@ -119,7 +119,7 @@ export function CaptureQualityReportView({
               )}
 
               {summary.warnings.length > 0 ? (
-                <div className="space-y-1.5 rounded-starkMd border border-stark-warn/40 bg-stark-warn/10 p-3 text-xs text-amber-200">
+                <div className="space-y-1.5 rounded-starkMd border border-stark-warn/40 bg-stark-warn/10 p-3 text-xs text-stark-warn">
                   <div className="flex items-center gap-1.5 font-semibold text-stark-warn">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     <span>Quality Concerns ({summary.warnings.length})</span>
@@ -131,7 +131,7 @@ export function CaptureQualityReportView({
                   ))}
                 </div>
               ) : summary.totalAssets >= 3 ? (
-                <div className="flex items-center gap-2 rounded-starkMd border border-stark-ok/40 bg-stark-ok/10 p-3 text-xs text-emerald-200">
+                <div className="flex items-center gap-2 rounded-starkMd border border-stark-ok/40 bg-stark-ok/10 p-3 text-xs text-stark-ok">
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-stark-ok" />
                   <span>All uploaded images pass baseline sharpness and exposure checks.</span>
                 </div>

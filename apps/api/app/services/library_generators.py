@@ -215,11 +215,17 @@ def build_library_asset_glb(
         glb_bytes, meta, _ = build_parametric_geometry_glb(slug, p)
         return glb_bytes, meta
 
-    # Remaining non-parametric starter assets: furniture, household, machines, vehicles, nature, people, construction, decor
+    return build_catalog_mesh_glb(slug, p)
 
-    w = max(0.05, float(p.get("width", 1.0)))
-    h = max(0.02, float(p.get("height", 1.0)))
-    d = max(0.05, float(p.get("depth", 1.0)))
+
+def build_catalog_mesh_glb(
+    slug: str,
+    p: dict[str, Any],
+) -> tuple[bytes, dict[str, Any]]:
+    """Build multi-material catalog mesh geometry directly without re-entering parametric_engine."""
+    w = max(0.05, float(p.get("width", p.get("diameter", 1.0))))
+    h = max(0.02, float(p.get("height", p.get("length", 1.0))))
+    d = max(0.05, float(p.get("depth", p.get("diameter", 1.0))))
     primary_rgb = p.get("colorRgb") if isinstance(p.get("colorRgb"), list) else None
 
     def _pick(default_rgb: list[float]) -> list[float]:
@@ -328,7 +334,9 @@ def build_library_asset_glb(
     elif slug in ("furn.wardrobe", "furn.cabinet", "furn.shelves"):
         parts.append({"name": "Body", "meshes": [_box_mesh(0, h * 0.5, 0, w, h, d)], "material": _mat("WoodBody", _pick([0.55, 0.37, 0.22]), roughness=0.60)})
         if slug == "furn.shelves":
-            shelf_meshes = [_box_mesh(0, h * frac, 0.03, w * 0.90, 0.035, d * 0.92) for frac in (0.2, 0.45, 0.70, 0.95)]
+            sc = max(2, min(8, int(p.get("shelfCount", 4))))
+            fracs = [0.15 + (0.80 * i) / max(1, sc - 1) for i in range(sc)]
+            shelf_meshes = [_box_mesh(0, h * frac, 0.03, w * 0.90, 0.035, d * 0.92) for frac in fracs]
             parts.append({"name": "Shelves", "meshes": shelf_meshes, "material": _mat("ShelfAccent", [0.74, 0.56, 0.36], roughness=0.54)})
         else:
             parts.append({"name": "Handles", "meshes": [
@@ -462,12 +470,14 @@ def build_library_asset_glb(
             gear_meshes.append(_box_mesh(tx, 0, tz, w * 0.12, h * 0.92, w * 0.12))
         parts.append({"name": "GearBody", "meshes": gear_meshes, "material": _mat("MachinedSteel", _pick([0.62, 0.66, 0.72]), metallic=0.80, roughness=0.28)})
     elif slug == "mach.pipe":
-        r = min(w, d) * 0.36
+        diam = max(0.05, float(p.get("diameter", min(w, d))))
+        pipe_len = max(0.2, float(p.get("length", h)))
+        r = diam * 0.5
         parts.extend([
-            {"name": "PipeTube", "meshes": [_cylinder_mesh(0, 0, 0, r, r, h, 22)], "material": _mat("CopperPipe", _pick([0.74, 0.44, 0.28]), metallic=0.72, roughness=0.32)},
+            {"name": "PipeTube", "meshes": [_cylinder_mesh(0, 0, 0, r, r, pipe_len, 22)], "material": _mat("CopperPipe", _pick([0.74, 0.44, 0.28]), metallic=0.72, roughness=0.32)},
             {"name": "Flanges", "meshes": [
-                _cylinder_mesh(0, h * 0.46, 0, r * 1.38, r * 1.38, 0.08, 22),
-                _cylinder_mesh(0, -h * 0.46, 0, r * 1.38, r * 1.38, 0.08, 22),
+                _cylinder_mesh(0, pipe_len * 0.46, 0, r * 1.38, r * 1.38, 0.08, 22),
+                _cylinder_mesh(0, -pipe_len * 0.46, 0, r * 1.38, r * 1.38, 0.08, 22),
             ], "material": _mat("SteelFlange", [0.36, 0.40, 0.46], metallic=0.65, roughness=0.35)},
         ])
     elif slug == "mach.industrial_frame":

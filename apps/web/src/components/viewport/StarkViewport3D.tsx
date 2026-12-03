@@ -25,6 +25,7 @@ import {
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 
+import { nodeToPasteSnapshot } from "@/lib/api";
 import { formatUnitShort } from "@/components/projects/project-meta";
 import { Badge, Button } from "@/components/ui";
 import {
@@ -34,21 +35,30 @@ import {
   useCreateAnnotationMutation,
   useDeleteSceneNodeMutation,
   useDuplicateSceneNodeMutation,
+  useExecuteBooleanCsgMutation,
   useGeometryEditMutation,
   useGroupSceneNodesMutation,
   useInstantiateLibraryAssetMutation,
+  usePasteSceneNodesMutation,
+  useProjectCommentsQuery,
   useUngroupSceneNodeMutation,
   useUpdateNodeParametersMutation,
   useUpdateSceneNodeMutation,
 } from "@/lib/queries";
 import {
+  sendPresenceHeartbeat,
+  type PresenceParticipantItem,
+} from "@/lib/api";
+import {
   useWorkspaceStore,
+  type FloorLevelDefinition,
   type PendingPlacementAsset,
   type PlacementSurfaceMode,
   type RepresentationFilter,
   type ViewportAppearance,
   type ViewportViewingMode,
 } from "@/stores/workspace-store";
+import { useThemeStore } from "@/stores/theme-store";
 import { CameraAxisSliders } from "./CameraAxisSliders";
 import { CameraFrustums } from "./CameraFrustums";
 import { CameraRig } from "./CameraRig";
@@ -58,6 +68,7 @@ import {
   type ScreenAnchorInfo,
 } from "./DirectTransformHandles";
 import { FloatingSelectionBar } from "./FloatingSelectionBar";
+import { FloorPlan2DEditor, ViewportViewModeSwitch } from "./FloorPlan2DEditor";
 import { GaussianSplatObject } from "./GaussianSplatObject";
 import { buildNodeResizePayload } from "./manipulation-math";
 import { MeshObject } from "./MeshObject";
@@ -69,10 +80,14 @@ import {
   AIProposalPreview3D,
   AnnotationMarker3D,
   ClipPlaneVisual,
+  CollaboratorCursors3D,
+  CommentPins3D,
   computeMeasureReadout,
   MultiObjectPivotGizmo,
   ViewportMeasurements3D,
   ViewportOctreePickerBridge,
+  ViewportRulers3D,
+  WorkplaneVisual3D,
   type ViewportPickApi,
 } from "./ViewportEditOverlays";
 import { ViewportOnboardingOverlay } from "./ViewportOnboardingOverlay";
@@ -113,6 +128,7 @@ interface ViewportPerfMetrics {
   triangles: number;
   geometries: number;
   textures: number;
+  cameraPos?: { x: number; y: number; z: number };
 }
 
 const ViewportTelemetryCollector = memo(function ViewportTelemetryCollector({
@@ -120,11 +136,30 @@ const ViewportTelemetryCollector = memo(function ViewportTelemetryCollector({
 }: {
   onMetrics: (m: ViewportPerfMetrics) => void;
 }) {
-  const { gl } = useThree();
+  const { gl, camera } = useThree();
   const framesRef = useRef(0);
   const elapsedRef = useRef(0);
 
   useFrame((_state, delta) => {
+    const camPos = {
+      x: Number(camera.position.x.toFixed(4)),
+      y: Number(camera.position.y.toFixed(4)),
+      z: Number(camera.position.z.toFixed(4)),
+    };
+    if (typeof window !== "undefined") {
+      const w = window as unknown as {
+        __STARK_VIEWPORT_METRICS__?: ViewportPerfMetrics;
+      };
+      w.__STARK_VIEWPORT_METRICS__ = {
+        fps: w.__STARK_VIEWPORT_METRICS__?.fps ?? 0,
+        drawCalls: gl.info.render.calls,
+        triangles: gl.info.render.triangles,
+        geometries: gl.info.memory.geometries,
+        textures: gl.info.memory.textures,
+        cameraPos: camPos,
+      };
+    }
+
     framesRef.current += 1;
     elapsedRef.current += delta;
     if (elapsedRef.current >= 0.65) {
@@ -135,6 +170,7 @@ const ViewportTelemetryCollector = memo(function ViewportTelemetryCollector({
         triangles: gl.info.render.triangles,
         geometries: gl.info.memory.geometries,
         textures: gl.info.memory.textures,
+        cameraPos: camPos,
       };
       framesRef.current = 0;
       elapsedRef.current = 0;
@@ -240,6 +276,7 @@ function SceneNodeTreeRenderer({
   hasSplatRepresentation,
   showBoundingBoxes,
   showCameras,
+  floorLevels,
   clippingPlanes,
   onSelectNode,
   onCloudStats,
@@ -263,6 +300,7 @@ function SceneNodeTreeRenderer({
   hasSplatRepresentation: boolean;
   showBoundingBoxes: boolean;
   showCameras: boolean;
+  floorLevels: FloorLevelDefinition[];
   clippingPlanes: THREE.Plane[];
   onSelectNode: (id: string, additive?: boolean) => void;
   onCloudStats: (stats: CloudStats) => void;
@@ -360,8 +398,22 @@ function SceneNodeTreeRenderer({
           }
         }
 
+        const nodeFloorLevel =
+          typeof node.metadata?.floorLevel === "number"
+            ? node.metadata.floorLevel
+            : typeof node.metadata?.elevation === "number"
+              ? Math.round(Number(node.metadata.elevation) / 3.0)
+              : null;
+        const matchedFloor =
+          nodeFloorLevel !== null
+            ? floorLevels.find((f) => f.level === nodeFloorLevel)
+            : undefined;
+        const floorLevelVisible = matchedFloor ? matchedFloor.visible : true;
+
         const effectiveVisible =
-          parentVisible && (appearanceVisible || isFilteredKind);
+          parentVisible &&
+          floorLevelVisible &&
+          (appearanceVisible || isFilteredKind);
         const isSelected =
           selectedNodeId === node.id || selectedNodeIds.includes(node.id);
 
@@ -496,6 +548,7 @@ function SceneNodeTreeRenderer({
               hasSplatRepresentation={hasSplatRepresentation}
               showBoundingBoxes={showBoundingBoxes}
               showCameras={showCameras}
+              floorLevels={floorLevels}
               clippingPlanes={clippingPlanes}
               onSelectNode={onSelectNode}
               onCloudStats={onCloudStats}
@@ -530,6 +583,7 @@ export function StarkViewport3D({
 }: StarkViewport3DProps) {
   const {
     interactionMode,
+    viewportViewMode,
     activeTool,
     showGrid,
     showAxes,
@@ -544,6 +598,8 @@ export function StarkViewport3D({
     selectedNodeId,
     selectedNodeIds,
     pendingPlacementAsset,
+    draggedMaterialPreview,
+    pendingDragMaterialMeta,
     placementSurfaceMode,
     modelLodLevel,
     snapEnabled,
@@ -552,9 +608,13 @@ export function StarkViewport3D({
     setSelectedNodeId,
     setSelectedNodeIds,
     toggleSelectNodeId,
-    setClipboardNodeIds,
+    setClipboardSnapshots,
     clipboardNodeIds,
+    clipboardSnapshots,
     setPendingPlacementAsset,
+    setDraggedMaterialPreview,
+    setPendingDragMaterialMeta,
+    rotatePendingPlacement,
     setPlacementSurfaceMode,
     setSnapEnabled,
     setSurfaceSnapEnabled,
@@ -576,6 +636,7 @@ export function StarkViewport3D({
     clearMeasurePoints,
     pendingAnnotationPos,
     setPendingAnnotationPos,
+    floorLevels,
     setSaveStatus,
   } = useWorkspaceStore();
 
@@ -583,15 +644,42 @@ export function StarkViewport3D({
   const updateParamsMutation = useUpdateNodeParametersMutation(projectId);
   const instantiateLibraryMutation = useInstantiateLibraryAssetMutation(projectId);
   const duplicateNodeMutation = useDuplicateSceneNodeMutation(projectId);
+  const pasteNodesMutation = usePasteSceneNodesMutation(projectId);
   const deleteNodeMutation = useDeleteSceneNodeMutation(projectId);
   const groupNodesMutation = useGroupSceneNodesMutation(projectId);
   const ungroupNodeMutation = useUngroupSceneNodeMutation(projectId);
   const batchTransformMutation = useBatchTransformNodesMutation(projectId);
   const alignNodesMutation = useAlignDistributeNodesMutation(projectId);
+  const booleanCsgMutation = useExecuteBooleanCsgMutation(projectId);
+  const commentsQuery = useProjectCommentsQuery(projectId);
   const applyMaterialMutation = useApplyMaterialMutation(projectId);
   const geometryEditMutation = useGeometryEditMutation(projectId);
   const createAnnotationMutation = useCreateAnnotationMutation(projectId);
 
+  const [presenceParticipants, setPresenceParticipants] = useState<
+    PresenceParticipantItem[]
+  >([]);
+
+  useEffect(() => {
+    let active = true;
+    const pulse = () => {
+      void sendPresenceHeartbeat(projectId, { selectedNodeIds })
+        .then((rows) => {
+          if (active) setPresenceParticipants(rows);
+        })
+        .catch(() => {
+          // Best-effort collaborator presence heartbeat
+        });
+    };
+    pulse();
+    const id = window.setInterval(pulse, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [projectId, selectedNodeIds]);
+
+  const theme = useThemeStore((s) => s.theme);
   const [webglSupported, setWebglSupported] = useState<boolean>(true);
   const [statsByNode, setStatsByNode] = useState<Record<string, CloudStats>>({});
 
@@ -722,12 +810,17 @@ export function StarkViewport3D({
     [nodes, selectedNodeId, selectedNodeIds]
   );
 
+  const placingInFlightRef = useRef(false);
+
   const commitPlaceAsset = useCallback(
     async (
       asset: PendingPlacementAsset,
       pos: { x: number; y: number; z: number },
       rotDeg: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }
     ) => {
+      if (placingInFlightRef.current) return;
+      placingInFlightRef.current = true;
+      setPendingPlacementAsset(null);
       setSaveStatus("saving");
       try {
         const res = await instantiateLibraryMutation.mutateAsync({
@@ -737,7 +830,6 @@ export function StarkViewport3D({
           position: pos,
           rotationDeg: rotDeg,
         });
-        setPendingPlacementAsset(null);
         setSelectedNodeId(res.insertedNodeId);
         setSaveStatus("saved");
       } catch (err) {
@@ -745,6 +837,8 @@ export function StarkViewport3D({
           "save_failed",
           err instanceof Error ? err.message : "Placement failed"
         );
+      } finally {
+        placingInFlightRef.current = false;
       }
     },
     [
@@ -1192,14 +1286,22 @@ export function StarkViewport3D({
     viewportAppearance === "sketch_3d"
       ? "#f1f5f9"
       : viewportAppearance === "wireframe"
-        ? "#050d1a"
-        : "#090b0f";
+        ? theme === "light"
+          ? "#e2ecf7"
+          : "#050d1a"
+        : theme === "light"
+          ? "#eef2f7"
+          : "#090b0f";
   const gridColors: [string, string] =
     viewportAppearance === "sketch_3d"
       ? ["#94a3b8", "#cbd5e1"]
       : viewportAppearance === "wireframe"
-        ? ["#0284c7", "#0c2238"]
-        : ["#1e3a5f", "#141c28"];
+        ? theme === "light"
+          ? ["#0284c7", "#bae6fd"]
+          : ["#0284c7", "#0c2238"]
+        : theme === "light"
+          ? ["#94a3b8", "#cbd5e1"]
+          : ["#1e3a5f", "#141c28"];
   const viewingModes: Array<{ id: ViewportViewingMode; label: string }> = [
     { id: "game", label: "Game Mode" },
     { id: "edit", label: "Edit Mode" },
@@ -1236,15 +1338,42 @@ export function StarkViewport3D({
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
           placementPointerRef.current = [e.clientX, e.clientY];
+          if (e.dataTransfer.types.includes("application/x-stark-material")) {
+            const hit = pickApiRef.current?.pickSceneMeshHit(
+              e.clientX,
+              e.clientY
+            );
+            if (hit?.nodeId) {
+              const hitNode = nodes.find((n) => n.id === hit.nodeId);
+              setDraggedMaterialPreview({
+                nodeId: hit.nodeId,
+                nodeName: hitNode?.name ?? "Object",
+                slotName: hit.slotName || "Surface",
+                materialName: pendingDragMaterialMeta?.name ?? "Material",
+              });
+            } else if (draggedMaterialPreview) {
+              setDraggedMaterialPreview(null);
+            }
+          }
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!containerRef.current?.contains(e.relatedTarget as Node | null)) {
+          setDraggedMaterialPreview(null);
         }
       }}
       onDrop={(e) => {
         e.preventDefault();
+        setDraggedMaterialPreview(null);
+        setPendingDragMaterialMeta(null);
         const matRaw = e.dataTransfer.getData("application/x-stark-material");
         if (matRaw) {
           try {
-            const matData = JSON.parse(matRaw) as { materialId: string };
-            if (matData.materialId) {
+            const matData = JSON.parse(matRaw) as {
+              materialId?: string;
+              overrides?: Record<string, unknown>;
+            };
+            if (matData.materialId || matData.overrides) {
               const hit = pickApiRef.current?.pickSceneMeshHit(
                 e.clientX,
                 e.clientY
@@ -1260,12 +1389,15 @@ export function StarkViewport3D({
                 if (hit?.nodeId) {
                   setSelectedNodeId(hit.nodeId);
                 }
+                const targetSlot =
+                  e.shiftKey && hit?.slotName ? hit.slotName : "all";
                 setSaveStatus("saving");
                 void applyMaterialMutation
                   .mutateAsync({
                     nodeIds: targetNodeIds,
-                    materialId: matData.materialId,
-                    slotName: "all",
+                    materialId: matData.materialId ?? null,
+                    overrides: matData.overrides,
+                    slotName: targetSlot,
                   })
                   .then(() => setSaveStatus("saved"))
                   .catch((err) =>
@@ -1313,6 +1445,7 @@ export function StarkViewport3D({
         void commitPlaceAsset(parsed, pos, rotDeg);
       }}
       onContextMenu={(e) => {
+        if (viewportViewMode === "2d") return;
         e.preventDefault();
         const rect = containerRef.current?.getBoundingClientRect();
         if (!rect) return;
@@ -1321,9 +1454,36 @@ export function StarkViewport3D({
           y: Math.min(rect.height - 260, Math.max(8, e.clientY - rect.top)),
         });
       }}
-      onClick={handleCanvasClickPick}
-      className="relative h-full w-full overflow-hidden bg-stark-canvas"
+      onClick={(e) => {
+        if (viewportViewMode === "2d") return;
+        handleCanvasClickPick(e);
+      }}
+      className="relative flex h-full w-full overflow-hidden bg-stark-canvas"
     >
+      {(viewportViewMode === "2d" || viewportViewMode === "split") && (
+        <div
+          className={
+            viewportViewMode === "split"
+              ? "relative h-full w-1/2 min-w-0 border-r border-stark-border"
+              : "relative h-full w-full min-w-0"
+          }
+        >
+          <FloorPlan2DEditor
+            projectId={projectId}
+            unitSystem={unitSystem}
+            nodes={nodes}
+            showViewSwitch={viewportViewMode === "2d"}
+          />
+        </div>
+      )}
+      {viewportViewMode !== "2d" && (
+        <div
+          className={
+            viewportViewMode === "split"
+              ? "relative h-full w-1/2 min-w-0"
+              : "relative h-full w-full min-w-0"
+          }
+        >
       {!webglSupported ? (
         <div className="flex h-full w-full items-center justify-center p-6">
           <div className="max-w-md rounded-starkLg border border-stark-warn/50 bg-stark-panel p-6 text-center shadow-xl">
@@ -1367,7 +1527,8 @@ export function StarkViewport3D({
               activeTool === "select" ||
               activeTool === "move" ||
               activeTool === "rotate" ||
-              activeTool === "scale"
+              activeTool === "scale" ||
+              activeTool === "push_pull"
             ) {
               handleSelectNode(null);
             }
@@ -1438,6 +1599,7 @@ export function StarkViewport3D({
             hasSplatRepresentation={hasSplatRepresentation}
             showBoundingBoxes={showBoundingBoxes}
             showCameras={showCameras}
+            floorLevels={floorLevels}
             clippingPlanes={clippingPlanes}
             onSelectNode={handleSelectNode}
             onCloudStats={handleCloudStats}
@@ -1499,6 +1661,20 @@ export function StarkViewport3D({
             scaleStatus={scaleStatus}
           />
 
+          <ViewportRulers3D unitSystem={unitSystem} />
+
+          <WorkplaneVisual3D />
+
+          <CommentPins3D
+            comments={commentsQuery.data ?? []}
+            nodes={nodes}
+            onSelectCommentNode={(nid) => {
+              if (nid) handleSelectNode(nid);
+            }}
+          />
+
+          <CollaboratorCursors3D participants={presenceParticipants} />
+
           <ClipPlaneVisual clipPlane={clipPlane} />
 
           <AIProposalPreview3D nodes={nodes} />
@@ -1511,14 +1687,29 @@ export function StarkViewport3D({
           </GizmoHelper>
         </Canvas>
       )}
+      </div>
+      )}
+
+      {/* Active Drag-and-Drop Material Target Preview HUD */}
+      {draggedMaterialPreview && (
+        <div className="pointer-events-none absolute left-1/2 top-12 z-30 flex -translate-x-1/2 items-center gap-2 border border-cyan-400/80 bg-stark-surface/95 px-3 py-1.5 font-mono text-[10px] text-stark-text shadow-2xl">
+          <span className="h-2 w-2 rounded-full bg-cyan-400" />
+          <span>
+            Drop <strong className="text-stark-accent">{draggedMaterialPreview.materialName}</strong> onto{" "}
+            <strong>{draggedMaterialPreview.nodeName}</strong> · Slot:{" "}
+            <span className="text-cyan-300">{draggedMaterialPreview.slotName}</span>
+          </span>
+          <span className="text-[9px] text-stark-dim">(Hold Shift for slot only)</span>
+        </div>
+      )}
 
       {/* Active Drag-and-Drop / Click-to-Place HUD */}
       {pendingPlacementAsset && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute left-1/2 top-12 z-30 flex -translate-x-1/2 flex-wrap items-center gap-2 border border-cyan-400/80 bg-slate-950/95 px-3 py-2 font-mono text-[10px] shadow-2xl"
+          className="absolute left-1/2 top-12 z-30 flex -translate-x-1/2 flex-wrap items-center gap-2 border border-stark-accent/80 bg-stark-surface/95 px-3 py-2 font-mono text-[10px] shadow-2xl"
         >
-          <span className="font-semibold text-cyan-300">
+          <span className="font-semibold text-stark-accent">
             PLACING: {pendingPlacementAsset.name}
           </span>
           <div className="flex items-center border border-stark-border">
@@ -1528,7 +1719,7 @@ export function StarkViewport3D({
                 type="button"
                 onClick={() => setPlacementSurfaceMode(m)}
                 className={`px-1.5 py-0.5 uppercase ${placementSurfaceMode === m
-                  ? "bg-stark-accent text-slate-950 font-semibold"
+                  ? "bg-stark-accent text-white dark:text-slate-950 font-semibold"
                   : "text-stark-muted hover:text-stark-text"
                   }`}
               >
@@ -1540,7 +1731,7 @@ export function StarkViewport3D({
             type="button"
             onClick={() => setSnapEnabled(!snapEnabled)}
             className={`border px-1.5 py-0.5 uppercase ${snapEnabled
-              ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
+              ? "border-stark-ok/60 bg-stark-ok/15 text-stark-ok"
               : "border-stark-border text-stark-dim"
               }`}
           >
@@ -1550,11 +1741,19 @@ export function StarkViewport3D({
             type="button"
             onClick={() => setSurfaceSnapEnabled(!surfaceSnapEnabled)}
             className={`border px-1.5 py-0.5 uppercase ${surfaceSnapEnabled
-              ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-300"
+              ? "border-stark-accent/60 bg-stark-accent/15 text-stark-accent"
               : "border-stark-border text-stark-dim"
               }`}
           >
             Surface Snap
+          </button>
+          <button
+            type="button"
+            title="Rotate object 90° before placing"
+            onClick={() => rotatePendingPlacement(90)}
+            className="border border-stark-border px-1.5 py-0.5 uppercase text-stark-text hover:border-stark-accent hover:text-stark-accent"
+          >
+            Rotate +90° ({pendingPlacementAsset.rotationOffsetDeg ?? 0}°)
           </button>
           <div className="flex items-center gap-1 border-l border-stark-border pl-2">
             <span className="text-stark-dim">XYZ:</span>
@@ -1591,7 +1790,7 @@ export function StarkViewport3D({
                   z: Number.parseFloat(placeZ) || 0,
                 })
               }
-              className="border border-stark-accent bg-stark-accentMuted px-2 py-0.5 text-stark-accent hover:bg-stark-accent hover:text-slate-950"
+              className="border border-stark-accent bg-stark-accentMuted px-2 py-0.5 text-stark-accent hover:bg-stark-accent hover:text-white dark:hover:text-slate-950"
             >
               Place
             </button>
@@ -1620,9 +1819,14 @@ export function StarkViewport3D({
               ["left", "Align L"],
               ["center_x", "Center X"],
               ["right", "Align R"],
+              ["front", "Front"],
+              ["center_z", "Center Z"],
+              ["back", "Back"],
               ["bottom", "Ground/Bot"],
+              ["center_y", "Mid Y"],
               ["top", "Align Top"],
               ["distribute_x", "Dist X"],
+              ["distribute_y", "Dist Y"],
               ["distribute_z", "Dist Z"],
             ] as const
           ).map(([mode, label]) => (
@@ -1652,6 +1856,100 @@ export function StarkViewport3D({
           >
             Group
           </button>
+          <button
+            type="button"
+            title="Duplicate selected objects"
+            onClick={() => {
+              setSaveStatus("saving");
+              void Promise.all(
+                selectedNodesList.map((n) =>
+                  duplicateNodeMutation.mutateAsync({
+                    nodeId: n.id,
+                    input: { offset: { x: 0.6, y: 0, z: 0.6 } },
+                  })
+                )
+              )
+                .then(() => setSaveStatus("saved"))
+                .catch(() => setSaveStatus("save_failed", "Duplicate selection failed"));
+            }}
+            className="border border-stark-border px-1.5 py-0.5 text-stark-muted hover:border-stark-accent hover:text-stark-text"
+          >
+            Dup
+          </button>
+          <button
+            type="button"
+            title="Toggle Lock on selected objects"
+            onClick={() => {
+              const allLocked = selectedNodesList.every((n) => n.locked);
+              setSaveStatus("saving");
+              void Promise.all(
+                selectedNodesList.map((n) =>
+                  updateNodeMutation.mutateAsync({
+                    nodeId: n.id,
+                    input: { locked: !allLocked },
+                  })
+                )
+              )
+                .then(() => setSaveStatus("saved"))
+                .catch(() => setSaveStatus("save_failed", "Lock toggle failed"));
+            }}
+            className="border border-stark-border px-1.5 py-0.5 text-stark-muted hover:border-stark-accent hover:text-stark-text"
+          >
+            {selectedNodesList.every((n) => n.locked) ? "Unlock" : "Lock"}
+          </button>
+          <button
+            type="button"
+            title="Delete unlocked selected objects"
+            onClick={() => {
+              const unlocked = selectedNodesList.filter((n) => !n.locked);
+              if (unlocked.length === 0) return;
+              setSaveStatus("saving");
+              void Promise.all(
+                unlocked.map((n) => deleteNodeMutation.mutateAsync(n.id))
+              )
+                .then(() => {
+                  setSelectedNodeIds([]);
+                  setSaveStatus("saved");
+                })
+                .catch(() => setSaveStatus("save_failed", "Delete selection failed"));
+            }}
+            className="border border-stark-border px-1.5 py-0.5 text-stark-fault hover:border-stark-fault"
+          >
+            Del
+          </button>
+          {interactionMode === "advanced" &&
+            selectedNodesList.length === 2 &&
+            selectedNodesList.every((n) => n.nodeType === "mesh" && n.representationId) && (
+              <>
+                {(["union", "subtract", "intersect"] as const).map((op) => (
+                  <button
+                    key={op}
+                    type="button"
+                    disabled={booleanCsgMutation.isPending}
+                    onClick={() => {
+                      setSaveStatus("saving");
+                      void booleanCsgMutation
+                        .mutateAsync({
+                          primaryNodeId: selectedNodesList[0].id,
+                          secondaryNodeId: selectedNodesList[1].id,
+                          operation: op,
+                          deleteInputs: true,
+                        })
+                        .then(() => setSaveStatus("saved"))
+                        .catch((err) =>
+                          setSaveStatus(
+                            "save_failed",
+                            err instanceof Error ? err.message : "Boolean CSG failed"
+                          )
+                        );
+                    }}
+                    className="border border-amber-500/60 bg-amber-500/15 px-1.5 py-0.5 uppercase text-amber-600 hover:bg-amber-500/30 dark:text-amber-300 disabled:opacity-40"
+                  >
+                    CSG {op}
+                  </button>
+                ))}
+              </>
+            )}
           <button
             type="button"
             onClick={() => setSelectedNodeIds([])}
@@ -1694,9 +1992,9 @@ export function StarkViewport3D({
               <button
                 type="button"
                 onClick={() => {
-                  setClipboardNodeIds(
-                    selectedNodeIds.length > 0 ? selectedNodeIds : [selectedNode.id]
-                  );
+                  const ids =
+                    selectedNodeIds.length > 0 ? selectedNodeIds : [selectedNode.id];
+                  setClipboardSnapshots(nodes.filter((n) => ids.includes(n.id)));
                   setContextMenu(null);
                 }}
                 className="flex w-full justify-between px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted hover:text-stark-accent"
@@ -1704,18 +2002,57 @@ export function StarkViewport3D({
                 <span>Copy</span>
                 <span className="text-[9px] text-stark-dim">Ctrl+C</span>
               </button>
-              {clipboardNodeIds.length > 0 && (
+              {!selectedNode.locked && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ids =
+                      selectedNodeIds.length > 0 ? selectedNodeIds : [selectedNode.id];
+                    const snaps = nodes.filter(
+                      (n) => ids.includes(n.id) && !n.locked
+                    );
+                    setContextMenu(null);
+                    if (snaps.length > 0) {
+                      setClipboardSnapshots(snaps);
+                      setSaveStatus("saving");
+                      try {
+                        await Promise.all(
+                          snaps.map((s) => deleteNodeMutation.mutateAsync(s.id))
+                        );
+                        setSelectedNodeId(null);
+                        setSaveStatus("saved");
+                      } catch (err) {
+                        setSaveStatus(
+                          "save_failed",
+                          err instanceof Error ? err.message : "Cut failed"
+                        );
+                      }
+                    }
+                  }}
+                  className="flex w-full justify-between px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted hover:text-stark-accent"
+                >
+                  <span>Cut</span>
+                  <span className="text-[9px] text-stark-dim">Ctrl+X</span>
+                </button>
+              )}
+              {(clipboardSnapshots.length > 0 || clipboardNodeIds.length > 0) && (
                 <button
                   type="button"
                   onClick={async () => {
                     setContextMenu(null);
                     setSaveStatus("saving");
                     try {
-                      await Promise.all(
-                        clipboardNodeIds.map((cid) =>
-                          duplicateNodeMutation.mutateAsync({ nodeId: cid })
-                        )
-                      );
+                      if (clipboardSnapshots.length > 0) {
+                        await pasteNodesMutation.mutateAsync({
+                          items: clipboardSnapshots.map(nodeToPasteSnapshot),
+                        });
+                      } else {
+                        await Promise.all(
+                          clipboardNodeIds.map((cid) =>
+                            duplicateNodeMutation.mutateAsync({ nodeId: cid })
+                          )
+                        );
+                      }
                       setSaveStatus("saved");
                     } catch (err) {
                       setSaveStatus(
@@ -1921,18 +2258,18 @@ export function StarkViewport3D({
       {showInteractionDiagnostics && (
         <div
           data-testid="interaction-diagnostics-hud"
-          className={`pointer-events-none absolute left-3 z-20 max-w-xs rounded-starkMd border border-cyan-500/40 bg-slate-950/90 px-3 py-2 font-mono text-[10px] text-cyan-100 shadow-xl backdrop-blur-md ${
+          className={`pointer-events-none absolute left-3 z-20 max-w-xs rounded-starkMd border border-stark-accent/40 bg-stark-surface/95 px-3 py-2 font-mono text-[10px] text-stark-text shadow-xl backdrop-blur-md ${
             interactionMode === "advanced" ? "top-12" : "top-3"
           }`}
         >
-          <div className="mb-1 flex items-center justify-between border-b border-cyan-500/20 pb-1 text-[9px] font-semibold uppercase tracking-wider text-cyan-300">
+          <div className="mb-1 flex items-center justify-between border-b border-stark-accent/20 pb-1 text-[9px] font-semibold uppercase tracking-wider text-stark-accent">
             <span>Interaction Diagnostics</span>
             <span>{liveDiagnostics?.dragMode ?? "idle"}</span>
           </div>
           {liveDiagnostics ? (
             <div className="space-y-0.5 leading-tight">
               <div>
-                Node: <span className="text-white">{liveDiagnostics.nodeName}</span> (
+                Node: <span className="font-semibold text-stark-text">{liveDiagnostics.nodeName}</span> (
                 {liveDiagnostics.parametricMode ? "Parametric" : "Transform"})
               </div>
               <div>
@@ -1954,49 +2291,58 @@ export function StarkViewport3D({
               </div>
             </div>
           ) : (
-            <div className="text-slate-400">Select an object to inspect live bounds & transforms</div>
+            <div className="text-stark-dim">Select an object to inspect live bounds & transforms</div>
           )}
         </div>
       )}
 
-      {/* Top-left Viewport HUD (Advanced Mode) */}
-      {interactionMode === "advanced" && (() => {
-        const hudCalibrated =
-          scaleStatus !== "arbitrary" ||
-          Boolean(
-            selectedNode?.assetDefinitionId ||
-              selectedNode?.geometryType === "parametric" ||
-              selectedNode?.metadata?.librarySlug ||
-              selectedNode?.metadata?.parametricComponent
-          );
-        return (
-          <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2 font-mono text-[10px]">
-            <Badge tone="neutral">
-              {cameraMode === "perspective" ? "PERSPECTIVE" : "ORTHOGRAPHIC"} · +Y UP
-            </Badge>
-            <Badge tone={hudCalibrated ? "neutral" : "warn"}>
-              1 UNIT = 1 {formatUnitShort(unitSystem).toUpperCase()} ·{" "}
-              {hudCalibrated ? "CALIBRATED" : scaleStatus.toUpperCase()}
-            </Badge>
-            <Badge tone="accent">{sceneName}</Badge>
-            {totalRenderedPoints > 0 && (
-              <Badge tone="ok">
-                {totalRenderedPoints.toLocaleString()} PTS
-                {anyDownsampled ? " (BUDGETED)" : ""}
-              </Badge>
-            )}
-            {activeTool === "select" && (
-              <Badge tone="neutral">
-                Click: Point · Alt+Click: Sphere ({selectRegionRadius}u) · Shift: Add
-              </Badge>
-            )}
-          </div>
-        );
-      })()}
+      {/* Top Viewport HUD Row (Unified flex bar prevents overlap at 1280px widths) */}
+      {viewportViewMode !== "2d" && (
+      <div
+        className={`pointer-events-none absolute right-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2 ${
+          viewportViewMode === "split" ? "left-[calc(50%+0.75rem)]" : "left-3"
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 font-mono text-[10px]">
+          <ViewportViewModeSwitch />
+          {interactionMode === "advanced" && viewportViewMode !== "split" && (() => {
+            const hudCalibrated =
+              scaleStatus !== "arbitrary" ||
+              Boolean(
+                selectedNode?.assetDefinitionId ||
+                  selectedNode?.geometryType === "parametric" ||
+                  selectedNode?.metadata?.librarySlug ||
+                  selectedNode?.metadata?.parametricComponent
+              );
+            return (
+              <>
+                <Badge tone="neutral">
+                  {cameraMode === "perspective" ? "PERSPECTIVE" : "ORTHOGRAPHIC"} · +Y UP
+                </Badge>
+                <Badge tone={hudCalibrated ? "neutral" : "warn"}>
+                  1 UNIT = 1 {formatUnitShort(unitSystem).toUpperCase()} ·{" "}
+                  {hudCalibrated ? "CALIBRATED" : scaleStatus.toUpperCase()}
+                </Badge>
+                <Badge tone="accent">{sceneName}</Badge>
+                {totalRenderedPoints > 0 && (
+                  <Badge tone="ok">
+                    {totalRenderedPoints.toLocaleString()} PTS
+                    {anyDownsampled ? " (BUDGETED)" : ""}
+                  </Badge>
+                )}
+                {activeTool === "select" && (
+                  <Badge tone="neutral">
+                    Click: Point · Alt+Click: Sphere ({selectRegionRadius}u) · Shift: Add
+                  </Badge>
+                )}
+              </>
+            );
+          })()}
+        </div>
 
-      {/* Top-right Viewport HUD Stack: Modes, Camera X/Y/Z Axis Slide Bars, Measure & Clip */}
-      <div className="pointer-events-none absolute right-3 top-3 z-20 flex flex-col items-end gap-1.5">
-        {interactionMode === "advanced" && (
+        {/* Top-right Viewport HUD Stack: Modes, Camera X/Y/Z Axis Slide Bars, Measure & Clip */}
+        <div className={`flex flex-col items-end gap-1.5 ${viewportViewMode === "split" ? "min-w-0 max-w-full" : "shrink-0"}`}>
+          {interactionMode === "advanced" && (
           <div
             onClick={(e) => e.stopPropagation()}
             className="pointer-events-auto flex flex-col items-end gap-1"
@@ -2179,7 +2525,9 @@ export function StarkViewport3D({
           </div>
         </div>
       )}
+        </div>
       </div>
+      )}
 
       {/* Pending Annotation Popover */}
       {pendingAnnotationPos && (
@@ -2314,8 +2662,12 @@ export function StarkViewport3D({
       )}
 
       {/* Bottom-left Legend & Live Viewport Telemetry (Advanced Mode) */}
-      {interactionMode === "advanced" && (
-        <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-3 border border-stark-border bg-stark-surface/85 px-2.5 py-1 font-mono text-[10px]">
+      {interactionMode === "advanced" && viewportViewMode !== "2d" && (
+        <div
+          className={`pointer-events-none absolute bottom-3 flex flex-wrap items-center gap-3 border border-stark-border bg-stark-surface/85 px-2.5 py-1 font-mono text-[10px] ${
+            viewportViewMode === "split" ? "left-[calc(50%+0.75rem)]" : "left-3"
+          }`}
+        >
           <span className="text-stark-fault">X RIGHT</span>
           <span className="text-stark-ok">Y UP</span>
           <span className="text-stark-accent">Z FORWARD</span>

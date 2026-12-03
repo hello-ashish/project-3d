@@ -68,11 +68,11 @@ jobs:
       - name: Install Python packages
         run: |
           python -m pip install --upgrade pip
-          pip install ./packages/shared-types/python ./packages/scene-schema/python ./packages/operation-schema/python ./infrastructure/storage
+          pip install ./packages/shared-types ./packages/scene-schema ./packages/operation-schema ./infrastructure/storage
           pip install -r apps/api/requirements.txt
           pip install pytest httpx
       - name: Verify Python bytecode syntax
-        run: python -m compileall -q apps/api/app workers
+        run: python -m compileall -q apps/api/app workers packages
       - name: Validate Alembic database migrations
         working-directory: apps/api
         env:
@@ -102,3 +102,85 @@ jobs:
         run: docker build -f infrastructure/docker/worker.Dockerfile -t stark-worker:ci .
       - name: Build Web image
         run: docker build -f infrastructure/docker/web.Dockerfile -t stark-web:ci .
+
+  e2e:
+    name: Playwright Browser End-to-End Tests
+    runs-on: ubuntu-latest
+    needs: [frontend, backend]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: stark_e2e
+          POSTGRES_USER: stark_ci
+          POSTGRES_PASSWORD: stark_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U stark_ci -d stark_e2e"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Node & Playwright dependencies
+        run: |
+          npm ci
+          npx --workspace=@stark/web playwright install --with-deps chromium
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./packages/shared-types ./packages/scene-schema ./packages/operation-schema ./infrastructure/storage
+          pip install -r apps/api/requirements.txt
+      - name: Run Migrations & Build Web Bundle
+        env:
+          DATABASE_URL: postgresql+psycopg://stark_ci:stark_ci_password@localhost:5432/stark_e2e
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:8015
+          INTERNAL_API_URL: http://127.0.0.1:8015
+        run: |
+          cd apps/api && alembic upgrade head
+          cd ../..
+          npm --workspace=@stark/web run build
+          mkdir -p apps/web/.next/standalone/apps/web/.next
+          cp -R apps/web/.next/static apps/web/.next/standalone/apps/web/.next/static
+      - name: Run Playwright E2E Suite
+        env:
+          ENVIRONMENT: test
+          DATABASE_URL: postgresql+psycopg://stark_ci:stark_ci_password@localhost:5432/stark_e2e
+          REDIS_URL: redis://localhost:6379/0
+          CELERY_BROKER_URL: redis://localhost:6379/0
+          CELERY_RESULT_BACKEND: redis://localhost:6379/1
+          STORAGE_BACKEND: local
+          STORAGE_LOCAL_ROOT: /tmp/stark_ci_e2e_storage
+          CORS_ORIGINS: '["http://127.0.0.1:3015","http://localhost:3015"]'
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:3015
+        run: |
+          mkdir -p /tmp/stark_ci_e2e_storage
+          (cd apps/api && exec uvicorn app.main:app --host 127.0.0.1 --port 8015) >/tmp/ci-api.log 2>&1 &
+          API_PID=$!
+          (exec env HOSTNAME=127.0.0.1 PORT=3015 node apps/web/.next/standalone/apps/web/server.js) >/tmp/ci-web.log 2>&1 &
+          WEB_PID=$!
+          trap 'kill $API_PID $WEB_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8015/api/v1/health >/dev/null && curl -fsS http://127.0.0.1:3015/login >/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          npm --workspace=@stark/web run test:e2e

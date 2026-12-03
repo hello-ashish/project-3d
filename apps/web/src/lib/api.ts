@@ -812,6 +812,7 @@ export async function proposeAIOperation(
     selectedNodeIds?: string[];
     selectedPointIndices?: number[];
     clarifyNodeIds?: string[];
+    contextScope?: string;
     autoApprove?: boolean;
   }
 ): Promise<AIProposalActionPayload> {
@@ -824,19 +825,99 @@ export async function proposeAIOperation(
   );
 }
 
+export async function streamProposeAIOperation(
+  projectId: string,
+  input: {
+    prompt: string;
+    selectedNodeIds?: string[];
+    selectedPointIndices?: number[];
+    clarifyNodeIds?: string[];
+    contextScope?: string;
+    autoApprove?: boolean;
+  },
+  onStage?: (stage: string, message: string) => void
+): Promise<AIProposalActionPayload> {
+  const headers = new Headers({
+    Accept: "application/x-ndjson",
+    "Content-Type": "application/json",
+  });
+  const csrf = readCookie("stark_csrf") ?? inMemoryCsrfToken;
+  if (csrf) {
+    headers.set("X-CSRF-Token", csrf);
+  }
+  const res = await fetch(`${getApiBaseUrl()}/api/v1/projects/${projectId}/ai/propose/stream`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(input),
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (!res.ok || !res.body) {
+    return proposeAIOperation(projectId, input);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResult: AIProposalActionPayload | null = null;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const evt = JSON.parse(trimmed) as {
+          stage?: string;
+          message?: string;
+          result?: AIProposalActionPayload;
+        };
+        if (evt.stage && evt.message && onStage) {
+          onStage(evt.stage, evt.message);
+        }
+        if (evt.stage === "complete" && evt.result) {
+          finalResult = evt.result;
+        }
+      } catch {
+        // Ignore partial chunk JSON lines
+      }
+    }
+  }
+  if (!finalResult) {
+    throw new ApiClientError(500, "AI_STREAM_INCOMPLETE", "AI stream ended before returning a proposal.");
+  }
+  return finalResult;
+}
+
+export async function resetAIConversation(
+  projectId: string
+): Promise<{ reset: boolean; sceneId: string }> {
+  return apiFetch<{ reset: boolean; sceneId: string }>(
+    `/api/v1/projects/${projectId}/ai/reset`,
+    { method: "POST" }
+  );
+}
+
 export async function approveAIProposal(
   projectId: string,
   proposalId: string,
-  operationIndices?: number[]
+  operationIndices?: number[],
+  variationIndex?: number
 ): Promise<AIProposalActionPayload> {
+  const bodyObj: Record<string, unknown> = {};
+  if (operationIndices !== undefined) {
+    bodyObj.operationIndices = operationIndices;
+  }
+  if (variationIndex !== undefined) {
+    bodyObj.variationIndex = variationIndex;
+  }
   return apiFetch<AIProposalActionPayload>(
     `/api/v1/projects/${projectId}/ai/proposals/${proposalId}/approve`,
     {
       method: "POST",
-      body:
-        operationIndices !== undefined
-          ? JSON.stringify({ operationIndices })
-          : undefined,
+      body: Object.keys(bodyObj).length > 0 ? JSON.stringify(bodyObj) : undefined,
     }
   );
 }
@@ -1164,6 +1245,7 @@ export interface InstantiateLibraryAssetInput {
   rotationDeg?: Vector3;
   parametricConfig?: Record<string, unknown>;
   materialOverrides?: Record<string, unknown>;
+  instanceProperties?: Record<string, unknown>;
 }
 
 export interface InstantiateLibraryAssetPayload {
@@ -1198,9 +1280,18 @@ export async function fetchLibraryAssets(params: {
   category?: string | null;
   subcategory?: string | null;
   assetType?: string | null;
-  filter?: "all" | "favorites" | "recent" | "popular" | "new";
+  license?: string | null;
+  format?: string | null;
+  filter?: "all" | "favorites" | "recent" | "popular" | "new" | "user_uploads";
   projectId?: string | null;
-  sort?: "popular" | "name_asc" | "name_desc" | "newest";
+  sort?:
+    | "popular"
+    | "recently_used"
+    | "most_used"
+    | "favorites"
+    | "name_asc"
+    | "name_desc"
+    | "newest";
   page?: number;
   pageSize?: number;
 }): Promise<LibraryAssetListPayload> {
@@ -1212,6 +1303,10 @@ export async function fetchLibraryAssets(params: {
     qs.set("subcategory", params.subcategory);
   if (params.assetType && params.assetType !== "all")
     qs.set("asset_type", params.assetType);
+  if (params.license && params.license !== "all")
+    qs.set("license", params.license);
+  if (params.format && params.format !== "all")
+    qs.set("format", params.format);
   if (params.filter) qs.set("filter", params.filter);
   if (params.projectId) qs.set("project_id", params.projectId);
   if (params.sort) qs.set("sort", params.sort);
@@ -1281,7 +1376,7 @@ export async function updateNodeParameters(
 }
 
 export interface AddWallOpeningInput {
-  type: "door" | "window";
+  type: "door" | "window" | "opening";
   xOffset: number;
   sillHeight?: number;
   width: number;
@@ -1395,6 +1490,608 @@ export async function alignDistributeNodes(
   });
 }
 
+export interface PasteNodeSnapshotInput {
+  sourceId?: string | null;
+  parentId?: string | null;
+  name: string;
+  nodeType: string;
+  transform: Transform3D;
+  visible?: boolean;
+  locked?: boolean;
+  representationId?: string | null;
+  assetDefinitionId?: string | null;
+  assetVersion?: number | null;
+  geometryType?: string | null;
+  parametricConfig?: Record<string, unknown> | null;
+  materialOverrides?: Record<string, unknown> | null;
+  instanceProperties?: Record<string, unknown> | null;
+  bounds?: Record<string, unknown> | null;
+  sortOrder?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export function nodeToPasteSnapshot(n: SceneNode): PasteNodeSnapshotInput {
+  return {
+    sourceId: n.id,
+    parentId: n.parentId ?? null,
+    name: n.name,
+    nodeType: n.nodeType,
+    transform: n.transform ?? {
+      translation: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 1, y: 1, z: 1 },
+    },
+    visible: n.visible,
+    locked: false,
+    representationId: n.representationId ?? null,
+    assetDefinitionId: n.assetDefinitionId ?? null,
+    assetVersion: n.assetVersion ?? null,
+    geometryType: n.geometryType ?? null,
+    parametricConfig: n.parametricConfig ?? null,
+    materialOverrides: n.materialOverrides ?? null,
+    instanceProperties: n.instanceProperties ?? null,
+    bounds: (n.bounds as Record<string, unknown> | null) ?? null,
+    sortOrder: n.sortOrder ?? 25,
+    metadata: n.metadata ?? {},
+  };
+}
+
+export async function pasteSceneNodes(
+  projectId: string,
+  items: PasteNodeSnapshotInput[],
+  offset?: Vector3
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/nodes/paste`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        items,
+        ...(offset ? { offset } : {}),
+      }),
+    }
+  );
+}
+
+export async function replaceNodeAsset(
+  projectId: string,
+  nodeId: string,
+  input: {
+    libraryAssetId: string;
+    preserveName?: boolean;
+    preserveMaterials?: boolean;
+    variantId?: string | null;
+  }
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/nodes/${nodeId}/replace-asset`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function makeComponentUnique(
+  projectId: string,
+  nodeId: string
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/nodes/${nodeId}/make-unique`,
+    { method: "POST" }
+  );
+}
+
+export async function syncComponentInstances(
+  projectId: string,
+  nodeId: string,
+  overridePolicy: "preserve_instance_materials" | "sync_all" = "preserve_instance_materials"
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/nodes/${nodeId}/sync-instances`,
+    {
+      method: "POST",
+      body: JSON.stringify({ overridePolicy }),
+    }
+  );
+}
+
+export async function switchComponentVariant(
+  projectId: string,
+  nodeId: string,
+  input: {
+    variantId: string;
+    preserveCustomMaterial?: boolean;
+  }
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/nodes/${nodeId}/switch-variant`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function resetInstanceToMaster(
+  projectId: string,
+  nodeId: string
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/nodes/${nodeId}/reset-to-master`,
+    { method: "POST" }
+  );
+}
+
+export interface ComponentPartSpec {
+  id: string;
+  parentId?: string | null;
+  name: string;
+  visible?: boolean;
+  librarySlug?: string | null;
+  transform?: Record<string, unknown>;
+  materialOverrides?: Record<string, unknown>;
+}
+
+export interface ComponentMasterDetailPayload {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  categoryId: string;
+  geometryType: string;
+  sourceKind: string;
+  sourceType: string;
+  version: number;
+  isOwner: boolean;
+  isPublic: boolean;
+  licenseId: string;
+  provenance: Record<string, unknown>;
+  defaultDimensions: Record<string, number>;
+  parameterSchema: Array<Record<string, unknown>>;
+  defaultParameters: Record<string, unknown>;
+  defaultMaterial: Record<string, unknown>;
+  materialSlots: Array<Record<string, unknown>>;
+  variants: LibraryAssetVariant[];
+  componentParts: ComponentPartSpec[];
+  thumbnailUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateMasterComponentInput {
+  name?: string;
+  description?: string;
+  defaultParameters?: Record<string, unknown>;
+  defaultMaterial?: Record<string, unknown>;
+  variants?: LibraryAssetVariant[];
+  componentParts?: ComponentPartSpec[];
+  addPrimitivePart?: {
+    primitiveType?: string;
+    name?: string;
+    offset?: { x: number; y: number; z: number };
+    scale?: { x: number; y: number; z: number };
+    colorHex?: string;
+  };
+  removePartId?: string;
+  propagateToScene?: boolean;
+  overridePolicy?: "preserve_instance_materials" | "sync_all";
+}
+
+export async function fetchMasterComponentDetail(
+  projectId: string,
+  assetDefId: string
+): Promise<ComponentMasterDetailPayload> {
+  return apiFetch<ComponentMasterDetailPayload>(
+    `/api/v1/projects/${projectId}/components/${encodeURIComponent(assetDefId)}`
+  );
+}
+
+export async function updateMasterComponent(
+  projectId: string,
+  assetDefId: string,
+  input: UpdateMasterComponentInput
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/components/${encodeURIComponent(assetDefId)}/update-master`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function replaceAllComponentInstances(
+  projectId: string,
+  input: {
+    sourceAssetDefinitionId: string;
+    targetLibraryAssetId: string;
+    preserveMaterials?: boolean;
+  }
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/components/replace-all`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function createFloorplanWall(
+  projectId: string,
+  input: {
+    ax: number;
+    az: number;
+    bx: number;
+    bz: number;
+    height?: number;
+    thickness?: number;
+    interior?: boolean;
+    material?: string;
+    elevation?: number;
+    floorLevel?: number;
+    name?: string;
+  }
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/floorplan/wall`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function splitFloorplanWall(
+  projectId: string,
+  nodeId: string,
+  input: { splitT: number }
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/floorplan/wall/${nodeId}/split`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function createFloorplanRoom(
+  projectId: string,
+  input: {
+    centerX?: number;
+    centerZ?: number;
+    width?: number;
+    depth?: number;
+    wallHeight?: number;
+    wallThickness?: number;
+    elevation?: number;
+    floorLevel?: number;
+    roomType?: string;
+    floorMaterial?: string;
+    wallMaterial?: string;
+    includeCeiling?: boolean;
+    polygonPoints?: Array<{ x: number; z: number }>;
+    name?: string;
+  }
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/floorplan/room`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function executeBooleanCsg(
+  projectId: string,
+  input: {
+    primaryNodeId: string;
+    secondaryNodeId: string;
+    operation: "union" | "subtract" | "intersect";
+    deleteInputs?: boolean;
+    name?: string;
+  }
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(
+    `/api/v1/projects/${projectId}/scene/boolean`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+// ---------- Phase 10: Collaboration, Comments, Views, Renders & Share Links ----------
+
+export interface ProjectMemberItem {
+  id: string;
+  userId: string;
+  email: string;
+  displayName: string;
+  role: ProjectRole;
+  createdAt: string;
+}
+
+export interface ProjectCommentItem {
+  id: string;
+  projectId: string;
+  sceneId: string;
+  nodeId: string | null;
+  parentCommentId: string | null;
+  authorId: string;
+  authorName: string;
+  anchorPosition: Vector3 | null;
+  body: string;
+  resolved: boolean;
+  createdAt: string;
+}
+
+export interface CameraViewItem {
+  id: string;
+  projectId: string;
+  sceneId: string;
+  name: string;
+  description?: string | null;
+  position: Vector3;
+  target: Vector3;
+  fov: number;
+  cameraMode: string;
+  renderMode: string;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface ProjectShareItem {
+  id: string;
+  projectId: string;
+  token: string;
+  label: string;
+  role: ProjectRole;
+  allowEmbed: boolean;
+  allowDownload: boolean;
+  revoked: boolean;
+  createdAt: string;
+}
+
+export interface ProjectRenderItem {
+  id: string;
+  projectId: string;
+  sceneId: string;
+  title: string;
+  width: number;
+  height: number;
+  imageUrl: string;
+  createdAt: string;
+}
+
+export interface PresenceParticipantItem {
+  userId: string;
+  displayName: string;
+  color: string;
+  cursorPosition: Vector3 | null;
+  selectedNodeIds: string[];
+  updatedAt: string;
+}
+
+export interface PublicSharedViewerPayload {
+  share: ProjectShareItem;
+  projectName: string;
+  unitSystem: LengthUnit;
+  scene: SceneGraphPayload;
+  views: CameraViewItem[];
+  comments: ProjectCommentItem[];
+}
+
+export async function fetchProjectMembers(
+  projectId: string
+): Promise<ProjectMemberItem[]> {
+  return apiFetch<ProjectMemberItem[]>(
+    `/api/v1/projects/${projectId}/members`
+  );
+}
+
+export async function inviteProjectMember(
+  projectId: string,
+  input: { email: string; role: ProjectRole }
+): Promise<ProjectMemberItem> {
+  return apiFetch<ProjectMemberItem>(
+    `/api/v1/projects/${projectId}/members`,
+    { method: "POST", body: JSON.stringify(input) }
+  );
+}
+
+export async function updateProjectMemberRole(
+  projectId: string,
+  memberId: string,
+  role: ProjectRole
+): Promise<ProjectMemberItem> {
+  return apiFetch<ProjectMemberItem>(
+    `/api/v1/projects/${projectId}/members/${memberId}`,
+    { method: "PATCH", body: JSON.stringify({ role }) }
+  );
+}
+
+export async function removeProjectMember(
+  projectId: string,
+  memberId: string
+): Promise<void> {
+  await apiFetch<void>(`/api/v1/projects/${projectId}/members/${memberId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchProjectComments(
+  projectId: string
+): Promise<ProjectCommentItem[]> {
+  return apiFetch<ProjectCommentItem[]>(
+    `/api/v1/projects/${projectId}/comments`
+  );
+}
+
+export async function createProjectComment(
+  projectId: string,
+  input: {
+    nodeId?: string | null;
+    parentCommentId?: string | null;
+    anchorPosition?: Vector3 | null;
+    body: string;
+  }
+): Promise<ProjectCommentItem> {
+  return apiFetch<ProjectCommentItem>(
+    `/api/v1/projects/${projectId}/comments`,
+    { method: "POST", body: JSON.stringify(input) }
+  );
+}
+
+export async function updateProjectComment(
+  projectId: string,
+  commentId: string,
+  input: { body?: string; resolved?: boolean }
+): Promise<ProjectCommentItem> {
+  return apiFetch<ProjectCommentItem>(
+    `/api/v1/projects/${projectId}/comments/${commentId}`,
+    { method: "PATCH", body: JSON.stringify(input) }
+  );
+}
+
+export async function deleteProjectComment(
+  projectId: string,
+  commentId: string
+): Promise<void> {
+  await apiFetch<void>(
+    `/api/v1/projects/${projectId}/comments/${commentId}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function fetchCameraViews(
+  projectId: string
+): Promise<CameraViewItem[]> {
+  return apiFetch<CameraViewItem[]>(`/api/v1/projects/${projectId}/views`);
+}
+
+export async function createCameraView(
+  projectId: string,
+  input: {
+    name: string;
+    description?: string | null;
+    position: Vector3;
+    target: Vector3;
+    fov?: number;
+    cameraMode?: string;
+    renderMode?: string;
+  }
+): Promise<CameraViewItem> {
+  return apiFetch<CameraViewItem>(`/api/v1/projects/${projectId}/views`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteCameraView(
+  projectId: string,
+  viewId: string
+): Promise<void> {
+  await apiFetch<void>(`/api/v1/projects/${projectId}/views/${viewId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchProjectRenders(
+  projectId: string
+): Promise<ProjectRenderItem[]> {
+  return apiFetch<ProjectRenderItem[]>(
+    `/api/v1/projects/${projectId}/renders`
+  );
+}
+
+export async function createProjectRender(
+  projectId: string,
+  input: { title: string; width: number; height: number; imageDataUrl: string }
+): Promise<ProjectRenderItem> {
+  return apiFetch<ProjectRenderItem>(`/api/v1/projects/${projectId}/renders`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function getProjectRenderImageUrl(
+  projectId: string,
+  renderId: string
+): string {
+  return `${getApiBaseUrl()}/api/v1/projects/${projectId}/renders/${renderId}/image`;
+}
+
+export async function deleteProjectRender(
+  projectId: string,
+  renderId: string
+): Promise<void> {
+  await apiFetch<void>(`/api/v1/projects/${projectId}/renders/${renderId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchProjectShares(
+  projectId: string
+): Promise<ProjectShareItem[]> {
+  return apiFetch<ProjectShareItem[]>(`/api/v1/projects/${projectId}/shares`);
+}
+
+export async function createProjectShare(
+  projectId: string,
+  input: { label?: string; allowEmbed?: boolean; allowDownload?: boolean }
+): Promise<ProjectShareItem> {
+  return apiFetch<ProjectShareItem>(`/api/v1/projects/${projectId}/shares`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function revokeProjectShare(
+  projectId: string,
+  shareId: string
+): Promise<void> {
+  await apiFetch<void>(`/api/v1/projects/${projectId}/shares/${shareId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchPublicSharedProject(
+  token: string
+): Promise<PublicSharedViewerPayload> {
+  return apiFetch<PublicSharedViewerPayload>(
+    `/api/v1/public/shares/${encodeURIComponent(token)}`
+  );
+}
+
+export function getPublicSharedRepresentationUrl(
+  token: string,
+  repId: string
+): string {
+  return `${getApiBaseUrl()}/api/v1/public/shares/${encodeURIComponent(token)}/representations/${repId}/content`;
+}
+
+export async function sendPresenceHeartbeat(
+  projectId: string,
+  input: { cursorPosition?: Vector3 | null; selectedNodeIds?: string[] }
+): Promise<PresenceParticipantItem[]> {
+  return apiFetch<PresenceParticipantItem[]>(
+    `/api/v1/projects/${projectId}/presence`,
+    { method: "POST", body: JSON.stringify(input) }
+  );
+}
+
+export async function fetchProjectPresence(
+  projectId: string
+): Promise<PresenceParticipantItem[]> {
+  return apiFetch<PresenceParticipantItem[]>(
+    `/api/v1/projects/${projectId}/presence`
+  );
+}
+
 // ---------- Phase 5: Materials, PBR Textures & Appearance Editor ----------
 
 export interface MaterialCategoryItem {
@@ -1433,6 +2130,37 @@ export interface MaterialListPayload {
   total: number;
 }
 
+export interface CustomMaterialLayer {
+  id: string;
+  name: string;
+  enabled: boolean;
+  blendWeight: number;
+  colorHex?: string | null;
+  roughness?: number | null;
+  metallic?: number | null;
+  opacity?: number | null;
+}
+
+export interface CustomMaterialPreset {
+  id: string;
+  name: string;
+  baseColorHex: string;
+  roughness: number;
+  metallic: number;
+  opacity: number;
+  emissiveHex: string;
+  emissiveIntensity: number;
+  normalScale?: number;
+  aoIntensity?: number;
+  doubleSided?: boolean;
+  materialId?: string | null;
+  useTextures: boolean;
+  uvScale: number[];
+  uvRotationDeg: number;
+  customTextures?: Record<string, string>;
+  layers: CustomMaterialLayer[];
+}
+
 export interface MaterialOverrideValues {
   materialId?: string;
   materialName?: string;
@@ -1443,12 +2171,17 @@ export interface MaterialOverrideValues {
   opacity?: number;
   emissiveHex?: string;
   emissiveIntensity?: number;
+  normalScale?: number;
+  aoIntensity?: number;
+  doubleSided?: boolean;
   useTextures?: boolean;
   uvScale?: number[];
   uvRotationDeg?: number;
   uvOffset?: number[];
   uvRepeat?: number[];
   wrapMode?: "repeat" | "clamp" | "mirrored";
+  customTextures?: Record<string, string>;
+  layers?: CustomMaterialLayer[];
   slotOverrides?: Record<string, MaterialOverrideValues>;
 }
 
@@ -1469,6 +2202,7 @@ export interface ProjectColorPaletteEntry {
 export interface ProjectPalettesPayload {
   customColors: string[];
   palettes: ProjectColorPaletteEntry[];
+  customMaterials?: CustomMaterialPreset[];
 }
 
 export function getMaterialThumbnailUrl(materialId: string): string {
@@ -1537,6 +2271,114 @@ export async function updateProjectPalettes(
       body: JSON.stringify(input),
     }
   );
+}
+
+export interface CustomTextureUploadPayload {
+  textureId: string;
+  url: string;
+  filename: string;
+  format: string;
+  width: number;
+  height: number;
+}
+
+export async function uploadCustomTexture(file: File): Promise<CustomTextureUploadPayload> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const headers = new Headers();
+  const csrf = readCookie("stark_csrf") ?? inMemoryCsrfToken;
+  if (csrf) {
+    headers.set("X-CSRF-Token", csrf);
+  }
+  const res = await fetch(`${getApiBaseUrl()}/api/v1/materials/custom-textures`, {
+    method: "POST",
+    body: formData,
+    headers,
+    credentials: "include",
+  });
+  if (!res.ok) {
+    let code = `HTTP_${res.status}`;
+    let message = `Texture upload failed with status ${res.status}`;
+    try {
+      const errBody = (await res.json()) as Partial<ErrorEnvelope>;
+      if (errBody.error) {
+        code = errBody.error.code ?? code;
+        message = errBody.error.message ?? message;
+      }
+    } catch {
+      // Ignore JSON parse failures
+    }
+    throw new ApiClientError(res.status, code, message);
+  }
+  return (await res.json()) as CustomTextureUploadPayload;
+}
+
+export interface DesignKitEntry {
+  id: string;
+  name: string;
+  description: string;
+  isBuiltIn: boolean;
+  paletteColors: string[];
+  wallMaterialId: string;
+  floorMaterialId: string;
+  accentMaterialId: string;
+  preferredUnit: string;
+  typography: string;
+  namingPrefix: string;
+  componentSlugs: string[];
+}
+
+export interface DesignKitListPayload {
+  kits: DesignKitEntry[];
+  activeKitId?: string | null;
+  projectStyle: Record<string, unknown>;
+}
+
+export interface CreateDesignKitInput {
+  name: string;
+  description?: string;
+  paletteColors?: string[];
+  wallMaterialId?: string;
+  floorMaterialId?: string;
+  accentMaterialId?: string;
+  preferredUnit?: string;
+  typography?: string;
+  namingPrefix?: string;
+  componentSlugs?: string[];
+}
+
+export async function fetchDesignKits(projectId: string): Promise<DesignKitListPayload> {
+  return apiFetch<DesignKitListPayload>(`/api/v1/projects/${projectId}/design-kits`);
+}
+
+export async function createDesignKit(
+  projectId: string,
+  input: CreateDesignKitInput
+): Promise<DesignKitListPayload> {
+  return apiFetch<DesignKitListPayload>(`/api/v1/projects/${projectId}/design-kits`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteDesignKit(
+  projectId: string,
+  kitId: string
+): Promise<DesignKitListPayload> {
+  return apiFetch<DesignKitListPayload>(
+    `/api/v1/projects/${projectId}/design-kits/${encodeURIComponent(kitId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function applyDesignKit(
+  projectId: string,
+  input: { kitId: string; preserveCustomMaterials?: boolean }
+): Promise<SceneGraphPayload> {
+  return apiFetch<SceneGraphPayload>(`/api/v1/projects/${projectId}/design-kits/apply`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 // ---------- Phase 6: 3D Templates and Design Kits ----------
@@ -1913,6 +2755,7 @@ export async function saveSceneSelectionAsAsset(
     category?: string;
     folderId?: string | null;
     tags?: string[];
+    convertSelectionToComponent?: boolean;
   }
 ): Promise<PersonalAssetItem> {
   return apiFetch<PersonalAssetItem>(

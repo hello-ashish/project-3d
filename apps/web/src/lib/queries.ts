@@ -10,6 +10,7 @@ import {
   alignDistributeNodes,
   alignRepresentationNodes,
   analyzeCaptureSetWithAI,
+  applyDesignKit,
   applyMaterialToNodes,
   approveAIProposal,
   batchDeleteAssets,
@@ -19,6 +20,7 @@ import {
   createAnnotationNode,
   createArchitecturalComponent,
   createCaptureSet,
+  createDesignKit,
   createPersonalAssetFolder,
   createProject,
   createProjectFromTemplate,
@@ -27,6 +29,7 @@ import {
   createSceneGroup,
   deleteAsset,
   deleteCaptureSet,
+  deleteDesignKit,
   deletePersonalAsset,
   deletePersonalAssetFolder,
   deletePersonalTemplate,
@@ -43,9 +46,11 @@ import {
   fetchAssets,
   fetchCaptureSets,
   fetchCurrentSession,
+  fetchDesignKits,
   fetchLibraryAssetDetail,
   fetchLibraryAssets,
   fetchLibraryCategories,
+  fetchMasterComponentDetail,
   fetchMaterialDetail,
   fetchMaterials,
   fetchMyPersonalAssets,
@@ -82,16 +87,21 @@ import {
   removeAssetsFromCaptureSet,
   removeLibraryFavorite,
   renamePersonalAssetFolder,
+  resetAIConversation,
+  resetInstanceToMaster,
   restoreProjectVersion,
   retryReconstruction,
   saveSceneAsTemplate,
   saveSceneSelectionAsAsset,
   segmentProjectScene,
   startReconstruction,
+  streamProposeAIOperation,
+  switchComponentVariant,
   undoSceneOperation,
   ungroupSceneNode,
   updateArchitecturalComponent,
   updateCaptureSet,
+  updateMasterComponent,
   updateNodeParameters,
   updatePersonalAsset,
   updatePersonalTemplate,
@@ -99,9 +109,11 @@ import {
   updateProjectPalettes,
   updateProjectScene,
   updateSceneNode,
+  uploadCustomTexture,
   type AddWallOpeningInput,
   type AlignDistributeMode,
   type ApplyMaterialOverrideInput,
+  type CreateDesignKitInput,
   type CreateProjectInput,
   type GeometryEditInput,
   type Import3DModelConfigInput,
@@ -109,6 +121,7 @@ import {
   type ProjectPalettesPayload,
   type SceneGraphPayload,
   type TemplateCategoryId,
+  type UpdateMasterComponentInput,
   type UpdateProjectInput,
   type UpdateSceneNodeInput,
 } from "./api";
@@ -574,8 +587,15 @@ export function useProposeAIMutation(projectId: string) {
       selectedNodeIds?: string[];
       selectedPointIndices?: number[];
       clarifyNodeIds?: string[];
+      contextScope?: string;
       autoApprove?: boolean;
-    }) => proposeAIOperation(projectId, input),
+      onStage?: (stage: string, message: string) => void;
+    }) => {
+      const { onStage, ...payload } = input;
+      return onStage
+        ? streamProposeAIOperation(projectId, payload, onStage)
+        : proposeAIOperation(projectId, payload);
+    },
     onSuccess: (res) => {
       if (res.sceneGraph) {
         queryClient.setQueryData(queryKeys.sceneGraph(projectId), res.sceneGraph);
@@ -596,11 +616,11 @@ export function useApproveAIMutation(projectId: string) {
     mutationFn: (
       arg:
         | string
-        | { proposalId: string; operationIndices?: number[] }
+        | { proposalId: string; operationIndices?: number[]; variationIndex?: number }
     ) =>
       typeof arg === "string"
         ? approveAIProposal(projectId, arg)
-        : approveAIProposal(projectId, arg.proposalId, arg.operationIndices),
+        : approveAIProposal(projectId, arg.proposalId, arg.operationIndices, arg.variationIndex),
     onSuccess: (res) => {
       if (res.sceneGraph) {
         queryClient.setQueryData(queryKeys.sceneGraph(projectId), res.sceneGraph);
@@ -614,6 +634,18 @@ export function useApproveAIMutation(projectId: string) {
       });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.projectDetail(projectId),
+      });
+    },
+  });
+}
+
+export function useResetAIConversationMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => resetAIConversation(projectId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.aiHistory(projectId),
       });
     },
   });
@@ -772,9 +804,18 @@ export function useLibraryAssetsQuery(filters: {
   category?: string | null;
   subcategory?: string | null;
   assetType?: string | null;
-  filter?: "all" | "favorites" | "recent" | "popular" | "new";
+  license?: string | null;
+  format?: string | null;
+  filter?: "all" | "favorites" | "recent" | "popular" | "new" | "user_uploads";
   projectId?: string | null;
-  sort?: "popular" | "name_asc" | "name_desc" | "newest";
+  sort?:
+    | "popular"
+    | "recently_used"
+    | "most_used"
+    | "favorites"
+    | "name_asc"
+    | "name_desc"
+    | "newest";
   page?: number;
   pageSize?: number;
 }) {
@@ -943,6 +984,422 @@ export function useAlignDistributeNodesMutation(projectId: string) {
   });
 }
 
+export function usePasteSceneNodesMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      items: Parameters<typeof import("./api").pasteSceneNodes>[1];
+      offset?: { x: number; y: number; z: number };
+    }) =>
+      import("./api").then((m) =>
+        m.pasteSceneNodes(projectId, params.items, params.offset)
+      ),
+    onMutate: () => {
+      const prevGraph = queryClient.getQueryData<SceneGraphPayload>(
+        queryKeys.sceneGraph(projectId)
+      );
+      return { prevNodeIds: prevGraph?.nodes ?? [] };
+    },
+    onSuccess: (updated, _params, context) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      const prevSet = new Set((context?.prevNodeIds ?? []).map((n) => n.id));
+      const addedIds = updated.nodes
+        .filter((n) => !prevSet.has(n.id))
+        .map((n) => n.id);
+      if (addedIds.length > 0) {
+        useWorkspaceStore.getState().setSelectedNodeIds(addedIds);
+      }
+    },
+  });
+}
+
+export function useReplaceNodeAssetMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      nodeId: string;
+      input: Parameters<typeof import("./api").replaceNodeAsset>[2];
+    }) =>
+      import("./api").then((m) =>
+        m.replaceNodeAsset(projectId, params.nodeId, params.input)
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      useWorkspaceStore.getState().setReplaceTargetNodeId(null);
+    },
+  });
+}
+
+export function useMakeComponentUniqueMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (nodeId: string) =>
+      import("./api").then((m) => m.makeComponentUnique(projectId, nodeId)),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      queryClient.invalidateQueries({ queryKey: ["my-assets"] });
+    },
+  });
+}
+
+export function useSyncComponentInstancesMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (
+      params:
+        | string
+        | { nodeId: string; overridePolicy?: "preserve_instance_materials" | "sync_all" }
+    ) => {
+      const nodeId = typeof params === "string" ? params : params.nodeId;
+      const overridePolicy =
+        typeof params === "string"
+          ? "preserve_instance_materials"
+          : (params.overridePolicy ?? "preserve_instance_materials");
+      return import("./api").then((m) =>
+        m.syncComponentInstances(projectId, nodeId, overridePolicy)
+      );
+    },
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+    },
+  });
+}
+
+export function useSwitchVariantMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      nodeId: string;
+      variantId: string;
+      preserveCustomMaterial?: boolean;
+    }) =>
+      switchComponentVariant(projectId, params.nodeId, {
+        variantId: params.variantId,
+        preserveCustomMaterial: params.preserveCustomMaterial ?? true,
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+    },
+  });
+}
+
+export function useResetInstanceToMasterMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (nodeId: string) => resetInstanceToMaster(projectId, nodeId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+    },
+  });
+}
+
+export function useMasterComponentDetailQuery(
+  projectId: string,
+  assetDefId: string | null | undefined
+) {
+  return useQuery({
+    queryKey: queryKeys.componentMaster(projectId, assetDefId ?? "none"),
+    queryFn: () => fetchMasterComponentDetail(projectId, assetDefId!),
+    enabled: Boolean(projectId && assetDefId),
+    staleTime: 15_000,
+  });
+}
+
+export function useUpdateMasterComponentMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { assetDefId: string; input: UpdateMasterComponentInput }) =>
+      updateMasterComponent(projectId, params.assetDefId, params.input),
+    onSuccess: (updated, params) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.componentMaster(projectId, params.assetDefId),
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.libraryAssetsRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.myAssetsRoot });
+    },
+  });
+}
+
+export function useReplaceAllComponentInstancesMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      sourceAssetDefinitionId: string;
+      targetLibraryAssetId: string;
+      preserveMaterials?: boolean;
+    }) =>
+      import("./api").then((m) =>
+        m.replaceAllComponentInstances(projectId, input)
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      useWorkspaceStore.getState().setReplaceTargetNodeId(null);
+    },
+  });
+}
+
+export function useCreateFloorplanWallMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (
+      input: Parameters<typeof import("./api").createFloorplanWall>[1]
+    ) => import("./api").then((m) => m.createFloorplanWall(projectId, input)),
+    onMutate: () => {
+      const prev = queryClient.getQueryData<SceneGraphPayload>(
+        queryKeys.sceneGraph(projectId)
+      );
+      return { prevIds: prev?.nodes ?? [] };
+    },
+    onSuccess: (updated, _vars, ctx) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      const createdId = findDuplicatedNodeId(ctx?.prevIds ?? [], updated.nodes);
+      if (createdId) {
+        useWorkspaceStore.getState().setSelectedNodeId(createdId);
+      }
+    },
+  });
+}
+
+export function useSplitFloorplanWallMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { nodeId: string; splitT: number }) =>
+      import("./api").then((m) =>
+        m.splitFloorplanWall(projectId, params.nodeId, { splitT: params.splitT })
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+    },
+  });
+}
+
+export function useCreateFloorplanRoomMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (
+      input: Parameters<typeof import("./api").createFloorplanRoom>[1]
+    ) => import("./api").then((m) => m.createFloorplanRoom(projectId, input)),
+    onMutate: () => {
+      const prev = queryClient.getQueryData<SceneGraphPayload>(
+        queryKeys.sceneGraph(projectId)
+      );
+      return { prevIds: prev?.nodes ?? [] };
+    },
+    onSuccess: (updated, _vars, ctx) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      const prevSet = new Set((ctx?.prevIds ?? []).map((n) => n.id));
+      const newIds = updated.nodes
+        .filter((n) => !prevSet.has(n.id))
+        .map((n) => n.id);
+      if (newIds.length > 0) {
+        useWorkspaceStore.getState().setSelectedNodeId(newIds[0]);
+      }
+    },
+  });
+}
+
+export function useExecuteBooleanCsgMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (
+      input: Parameters<typeof import("./api").executeBooleanCsg>[1]
+    ) => import("./api").then((m) => m.executeBooleanCsg(projectId, input)),
+    onMutate: () => {
+      const prev = queryClient.getQueryData<SceneGraphPayload>(
+        queryKeys.sceneGraph(projectId)
+      );
+      return { prevIds: prev?.nodes ?? [] };
+    },
+    onSuccess: (updated, _vars, ctx) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      const createdId = findDuplicatedNodeId(ctx?.prevIds ?? [], updated.nodes);
+      if (createdId) {
+        useWorkspaceStore.getState().setSelectedNodeId(createdId);
+      }
+    },
+  });
+}
+
+export function useProjectMembersQuery(projectId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["project-members", projectId],
+    queryFn: () => import("./api").then((m) => m.fetchProjectMembers(projectId)),
+    enabled: Boolean(projectId) && enabled,
+  });
+}
+
+export function useInviteProjectMemberMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Parameters<typeof import("./api").inviteProjectMember>[1]) =>
+      import("./api").then((m) => m.inviteProjectMember(projectId, input)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-members", projectId] });
+    },
+  });
+}
+
+export function useUpdateProjectMemberRoleMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { memberId: string; role: import("@stark/shared-types").ProjectRole }) =>
+      import("./api").then((m) =>
+        m.updateProjectMemberRole(projectId, params.memberId, params.role)
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-members", projectId] });
+    },
+  });
+}
+
+export function useRemoveProjectMemberMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (memberId: string) =>
+      import("./api").then((m) => m.removeProjectMember(projectId, memberId)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-members", projectId] });
+    },
+  });
+}
+
+export function useProjectCommentsQuery(projectId: string) {
+  return useQuery({
+    queryKey: ["project-comments", projectId],
+    queryFn: () => import("./api").then((m) => m.fetchProjectComments(projectId)),
+    enabled: Boolean(projectId),
+  });
+}
+
+export function useCreateProjectCommentMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Parameters<typeof import("./api").createProjectComment>[1]) =>
+      import("./api").then((m) => m.createProjectComment(projectId, input)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-comments", projectId] });
+    },
+  });
+}
+
+export function useUpdateProjectCommentMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      commentId: string;
+      input: { body?: string; resolved?: boolean };
+    }) =>
+      import("./api").then((m) =>
+        m.updateProjectComment(projectId, params.commentId, params.input)
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-comments", projectId] });
+    },
+  });
+}
+
+export function useDeleteProjectCommentMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (commentId: string) =>
+      import("./api").then((m) => m.deleteProjectComment(projectId, commentId)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-comments", projectId] });
+    },
+  });
+}
+
+export function useCameraViewsQuery(projectId: string) {
+  return useQuery({
+    queryKey: ["camera-views", projectId],
+    queryFn: () => import("./api").then((m) => m.fetchCameraViews(projectId)),
+    enabled: Boolean(projectId),
+  });
+}
+
+export function useCreateCameraViewMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Parameters<typeof import("./api").createCameraView>[1]) =>
+      import("./api").then((m) => m.createCameraView(projectId, input)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["camera-views", projectId] });
+    },
+  });
+}
+
+export function useDeleteCameraViewMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (viewId: string) =>
+      import("./api").then((m) => m.deleteCameraView(projectId, viewId)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["camera-views", projectId] });
+    },
+  });
+}
+
+export function useProjectRendersQuery(projectId: string) {
+  return useQuery({
+    queryKey: ["project-renders", projectId],
+    queryFn: () => import("./api").then((m) => m.fetchProjectRenders(projectId)),
+    enabled: Boolean(projectId),
+  });
+}
+
+export function useCreateProjectRenderMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Parameters<typeof import("./api").createProjectRender>[1]) =>
+      import("./api").then((m) => m.createProjectRender(projectId, input)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-renders", projectId] });
+    },
+  });
+}
+
+export function useDeleteProjectRenderMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (renderId: string) =>
+      import("./api").then((m) => m.deleteProjectRender(projectId, renderId)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-renders", projectId] });
+    },
+  });
+}
+
+export function useProjectSharesQuery(projectId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["project-shares", projectId],
+    queryFn: () => import("./api").then((m) => m.fetchProjectShares(projectId)),
+    enabled: Boolean(projectId) && enabled,
+  });
+}
+
+export function useCreateProjectShareMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Parameters<typeof import("./api").createProjectShare>[1]) =>
+      import("./api").then((m) => m.createProjectShare(projectId, input)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-shares", projectId] });
+    },
+  });
+}
+
+export function useRevokeProjectShareMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (shareId: string) =>
+      import("./api").then((m) => m.revokeProjectShare(projectId, shareId)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-shares", projectId] });
+    },
+  });
+}
+
 // ---------- Phase 5: Materials & Color Palettes Hooks ----------
 
 export function useMaterialsQuery(filters?: {
@@ -995,6 +1452,54 @@ export function useUpdateProjectPalettesMutation(projectId: string) {
       updateProjectPalettes(projectId, input),
     onSuccess: (updated) => {
       queryClient.setQueryData(queryKeys.projectPalettes(projectId), updated);
+    },
+  });
+}
+
+export function useUploadCustomTextureMutation() {
+  return useMutation({
+    mutationFn: (file: File) => uploadCustomTexture(file),
+  });
+}
+
+export function useDesignKitsQuery(projectId: string) {
+  return useQuery({
+    queryKey: queryKeys.designKits(projectId),
+    queryFn: () => fetchDesignKits(projectId),
+    enabled: Boolean(projectId),
+    staleTime: 30_000,
+  });
+}
+
+export function useCreateDesignKitMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateDesignKitInput) => createDesignKit(projectId, input),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.designKits(projectId), updated);
+    },
+  });
+}
+
+export function useDeleteDesignKitMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (kitId: string) => deleteDesignKit(projectId, kitId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.designKits(projectId), updated);
+    },
+  });
+}
+
+export function useApplyDesignKitMutation(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { kitId: string; preserveCustomMaterials?: boolean }) =>
+      applyDesignKit(projectId, params),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.sceneGraph(projectId), updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.designKits(projectId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.projectPalettes(projectId) });
     },
   });
 }
@@ -1158,6 +1663,7 @@ export function useSaveAsAssetMutation(projectId: string) {
       saveSceneSelectionAsAsset(projectId, input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.myAssetsRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sceneGraph(projectId) });
     },
   });
 }

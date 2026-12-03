@@ -1,9 +1,27 @@
 "use client";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { ApiClientError } from "@/lib/api";
+import { useThemeStore } from "@/stores/theme-store";
+
+function ThemeSynchronizer() {
+  const hydrateTheme = useThemeStore((s) => s.hydrateTheme);
+
+  useEffect(() => {
+    hydrateTheme();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "stark_theme") {
+        hydrateTheme();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [hydrateTheme]);
+
+  return null;
+}
 
 export function QueryProvider({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -28,6 +46,9 @@ export function QueryProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <QueryClientProvider client={queryClient}>
+      <ThemeSynchronizer />
+      {children}
+    </QueryClientProvider>
   );
 }

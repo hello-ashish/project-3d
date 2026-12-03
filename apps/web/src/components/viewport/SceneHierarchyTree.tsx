@@ -28,11 +28,13 @@ import {
   useDeleteSceneNodeMutation,
   useDuplicateSceneNodeMutation,
   useGroupSceneNodesMutation,
+  usePasteSceneNodesMutation,
   useProjectScenesQuery,
   useUngroupSceneNodeMutation,
   useUpdateSceneMutation,
   useUpdateSceneNodeMutation,
 } from "@/lib/queries";
+import { nodeToPasteSnapshot } from "@/lib/api";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 function NodeIcon({ type }: { type: SceneNode["nodeType"] }) {
@@ -444,10 +446,11 @@ export function SceneHierarchyTree({
   const {
     selectedNodeIds,
     clipboardNodeIds,
+    clipboardSnapshots,
     selectAllNodes,
     invertSelectedNodes,
     setSelectedNodeId,
-    setClipboardNodeIds,
+    setClipboardSnapshots,
     triggerCameraCommand,
   } = useWorkspaceStore();
 
@@ -460,11 +463,13 @@ export function SceneHierarchyTree({
   const [newSceneOpen, setNewSceneOpen] = useState(false);
   const [newSceneTitle, setNewSceneTitle] = useState("");
   const duplicateMutation = useDuplicateSceneNodeMutation(projectId);
+  const pasteMutation = usePasteSceneNodesMutation(projectId);
   const updateMutation = useUpdateSceneNodeMutation(projectId);
   const deleteMutation = useDeleteSceneNodeMutation(projectId);
 
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [groupName, setGroupName] = useState("");
+  const [searchFilter, setSearchFilter] = useState("");
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
@@ -472,8 +477,32 @@ export function SceneHierarchyTree({
   const sortedNodes = [...nodes].sort(
     (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
   );
+  const normalizedQuery = searchFilter.trim().toLowerCase();
+  const visibleNodeSet = (() => {
+    if (!normalizedQuery) return null;
+    const byId = new Map(sortedNodes.map((n) => [n.id, n]));
+    const matched = new Set<string>();
+    for (const n of sortedNodes) {
+      if (
+        n.name.toLowerCase().includes(normalizedQuery) ||
+        n.nodeType.toLowerCase().includes(normalizedQuery) ||
+        (typeof n.metadata?.librarySlug === "string" &&
+          n.metadata.librarySlug.toLowerCase().includes(normalizedQuery))
+      ) {
+        let cur: SceneNode | undefined = n;
+        while (cur) {
+          matched.add(cur.id);
+          cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+        }
+      }
+    }
+    return matched;
+  })();
+  const displayNodes = visibleNodeSet
+    ? sortedNodes.filter((n) => visibleNodeSet.has(n.id))
+    : sortedNodes;
   const nodesByParent = new Map<string | null, SceneNode[]>();
-  for (const node of sortedNodes) {
+  for (const node of displayNodes) {
     const key = node.parentId ?? null;
     const arr = nodesByParent.get(key) ?? [];
     arr.push(node);
@@ -597,6 +626,30 @@ export function SceneHierarchyTree({
         </div>
       </div>
 
+      {/* Hierarchy Search Filter */}
+      {nodes.length > 0 && (
+        <div className="flex items-center gap-1 rounded-starkSm border border-stark-border bg-stark-surface px-2 py-1">
+          <input
+            type="text"
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+            placeholder="Search scene objects..."
+            aria-label="Search scene hierarchy"
+            className="min-w-0 flex-1 bg-transparent font-sans text-[11px] text-stark-text placeholder:text-stark-dim focus:outline-none"
+          />
+          {searchFilter && (
+            <button
+              type="button"
+              onClick={() => setSearchFilter("")}
+              aria-label="Clear scene search"
+              className="text-stark-dim hover:text-stark-text"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Multi-Select & Grouping Quick Bar */}
       {nodes.length > 0 && (
         <div className="flex flex-wrap items-center gap-1 font-mono text-[9px]">
@@ -705,22 +758,52 @@ export function SceneHierarchyTree({
             type="button"
             onClick={() => {
               const target = ctxMenu.node;
-              setClipboardNodeIds(
-                selectedNodeIds.length > 0 ? selectedNodeIds : [target.id]
-              );
+              const ids = selectedNodeIds.includes(target.id)
+                ? selectedNodeIds
+                : [target.id];
+              setClipboardSnapshots(nodes.filter((n) => ids.includes(n.id)));
               setCtxMenu(null);
             }}
             className="block w-full px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted"
           >
             Copy
           </button>
-          {clipboardNodeIds.length > 0 && (
+          {!ctxMenu.node.locked && (
+            <button
+              type="button"
+              onClick={async () => {
+                const target = ctxMenu.node;
+                const ids = selectedNodeIds.includes(target.id)
+                  ? selectedNodeIds
+                  : [target.id];
+                const snaps = nodes.filter((n) => ids.includes(n.id) && !n.locked);
+                setCtxMenu(null);
+                if (snaps.length > 0) {
+                  setClipboardSnapshots(snaps);
+                  await Promise.all(
+                    snaps.map((s) => deleteMutation.mutateAsync(s.id))
+                  );
+                  setSelectedNodeId(null);
+                }
+              }}
+              className="block w-full px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted"
+            >
+              Cut
+            </button>
+          )}
+          {(clipboardSnapshots.length > 0 || clipboardNodeIds.length > 0) && (
             <button
               type="button"
               onClick={() => {
                 setCtxMenu(null);
-                for (const cid of clipboardNodeIds) {
-                  void duplicateMutation.mutateAsync({ nodeId: cid });
+                if (clipboardSnapshots.length > 0) {
+                  void pasteMutation.mutateAsync({
+                    items: clipboardSnapshots.map(nodeToPasteSnapshot),
+                  });
+                } else {
+                  for (const cid of clipboardNodeIds) {
+                    void duplicateMutation.mutateAsync({ nodeId: cid });
+                  }
                 }
               }}
               className="block w-full px-3 py-1 text-left text-stark-text hover:bg-stark-accentMuted"

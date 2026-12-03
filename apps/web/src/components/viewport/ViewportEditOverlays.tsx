@@ -8,6 +8,7 @@ import type { LengthUnit, ScaleStatus } from "@stark/shared-types";
 import * as THREE from "three";
 
 import { formatUnitShort } from "@/components/projects/project-meta";
+import type { PresenceParticipantItem, ProjectCommentItem } from "@/lib/api";
 import {
   useWorkspaceStore,
   type ClipPlaneState,
@@ -364,29 +365,106 @@ export function MultiObjectPivotGizmo({
     }>;
   } | null>(null);
 
-  const gizmoMode: "translate" | "rotate" | "scale" | null =
-    activeTool === "move"
-      ? "translate"
-      : activeTool === "rotate"
-        ? "rotate"
-        : activeTool === "scale"
-          ? "scale"
-          : null;
+  const gizmoMode: "translate" | "rotate" | "scale" =
+    activeTool === "rotate"
+      ? "rotate"
+      : activeTool === "scale"
+        ? "scale"
+        : "translate";
 
   const unlockedNodes = useMemo(
     () => selectedNodes.filter((n) => !n.locked),
     [selectedNodes]
   );
 
+  const sharedBoundsBox = useMemo(() => {
+    if (unlockedNodes.length < 2) return null;
+    const box = new THREE.Box3();
+    let hasPoint = false;
+    for (const n of unlockedNodes) {
+      const grp = nodeGroupMapRef.current.get(n.id);
+      if (grp) {
+        grp.updateMatrixWorld(true);
+        const nb = new THREE.Box3().setFromObject(grp);
+        if (!nb.isEmpty()) {
+          box.union(nb);
+          hasPoint = true;
+          continue;
+        }
+      }
+      if (n.bounds?.min && n.bounds?.max) {
+        box.expandByPoint(new THREE.Vector3(n.bounds.min.x, n.bounds.min.y, n.bounds.min.z));
+        box.expandByPoint(new THREE.Vector3(n.bounds.max.x, n.bounds.max.y, n.bounds.max.z));
+        hasPoint = true;
+      }
+    }
+    if (!hasPoint || box.isEmpty()) return null;
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    box.getCenter(center);
+    box.getSize(size);
+    return {
+      center,
+      size: new THREE.Vector3(
+        Math.max(0.05, size.x),
+        Math.max(0.05, size.y),
+        Math.max(0.05, size.z)
+      ),
+    };
+  }, [unlockedNodes, nodeGroupMapRef]);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !startStateRef.current) return;
+      const st = startStateRef.current;
+      startStateRef.current = null;
+      setIsDraggingGizmo(false);
+      for (const c of st.children) {
+        const nextLocal = new THREE.Matrix4().multiplyMatrices(
+          c.parentWorldMatInv,
+          c.startWorldMat
+        );
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const scl = new THREE.Vector3();
+        nextLocal.decompose(pos, quat, scl);
+        c.obj.position.copy(pos);
+        c.obj.quaternion.copy(quat);
+        c.obj.scale.copy(scl);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [setIsDraggingGizmo]);
+
   const centroid = useMemo(() => {
     if (unlockedNodes.length < 2) return new THREE.Vector3();
+    if (sharedBoundsBox) return sharedBoundsBox.center.clone();
     const sum = new THREE.Vector3();
     for (const n of unlockedNodes) {
       const t = n.transform?.translation ?? { x: 0, y: 0, z: 0 };
       sum.add(new THREE.Vector3(t.x, t.y, t.z));
     }
     return sum.divideScalar(unlockedNodes.length);
-  }, [unlockedNodes]);
+  }, [unlockedNodes, sharedBoundsBox]);
+
+  const sharedBoundsEdgesGeo = useMemo(() => {
+    if (!sharedBoundsBox) return null;
+    const boxGeo = new THREE.BoxGeometry(
+      sharedBoundsBox.size.x,
+      sharedBoundsBox.size.y,
+      sharedBoundsBox.size.z
+    );
+    const edges = new THREE.EdgesGeometry(boxGeo);
+    boxGeo.dispose();
+    return edges;
+  }, [sharedBoundsBox]);
+
+  useEffect(() => {
+    return () => {
+      sharedBoundsEdgesGeo?.dispose();
+    };
+  }, [sharedBoundsEdgesGeo]);
 
   useEffect(() => {
     if (pivotRef.current) {
@@ -397,10 +475,23 @@ export function MultiObjectPivotGizmo({
     }
   }, [centroid, unlockedNodes]);
 
-  if (!gizmoMode || unlockedNodes.length < 2) return null;
+  if (unlockedNodes.length < 2) return null;
 
   return (
     <group userData={{ isEditorHelper: true }}>
+      {sharedBoundsBox && sharedBoundsEdgesGeo && (
+        <lineSegments
+          geometry={sharedBoundsEdgesGeo}
+          position={[
+            sharedBoundsBox.center.x,
+            sharedBoundsBox.center.y,
+            sharedBoundsBox.center.z,
+          ]}
+          userData={{ isEditorHelper: true }}
+        >
+          <lineBasicMaterial color="#38bdf8" transparent opacity={0.85} />
+        </lineSegments>
+      )}
       <group
         ref={(el) => {
           pivotRef.current = el;
@@ -576,7 +667,7 @@ export function ViewportMeasurements3D({
         <Line points={measurePoints} color="#38bdf8" lineWidth={2} />
       )}
       {readout && (
-        <Html position={midPoint} center distanceFactor={8}>
+        <Html position={midPoint} center distanceFactor={8} zIndexRange={[10, 0]}>
           <div className="pointer-events-none whitespace-nowrap border border-stark-accent bg-stark-canvas/95 px-2 py-0.5 font-mono text-[10px] text-stark-accent shadow">
             {readout.label}
             {unitLabel}
@@ -610,7 +701,7 @@ export function AnnotationMarker3D({
         <sphereGeometry args={[0.06, 16, 16]} />
         <meshBasicMaterial color={isSelected ? "#f59e0b" : "#38bdf8"} />
       </mesh>
-      <Html position={[0, 0.14, 0]} center distanceFactor={10}>
+      <Html position={[0, 0.14, 0]} center distanceFactor={10} zIndexRange={[10, 0]}>
         <button
           type="button"
           onClick={(e) => {
@@ -668,7 +759,8 @@ export function ClipPlaneVisual({ clipPlane }: { clipPlane: ClipPlaneState }) {
 }
 
 export function AIProposalPreview3D({ nodes }: { nodes: SceneNode[] }) {
-  const { activeProposalPreview } = useWorkspaceStore();
+  const { activeProposalPreview, activeVariationPreviewIndex } =
+    useWorkspaceStore();
 
   const previewBoxes = useMemo(() => {
     if (!activeProposalPreview) return [];
@@ -680,7 +772,14 @@ export function AIProposalPreview3D({ nodes }: { nodes: SceneNode[] }) {
       label: string;
     }> = [];
 
-    for (const [opIdx, op] of (activeProposalPreview.proposedOperations ?? []).entries()) {
+    const vars = activeProposalPreview.previewData?.variations ?? [];
+    const activeOps =
+      activeVariationPreviewIndex !== null &&
+      vars[activeVariationPreviewIndex]?.operations
+        ? vars[activeVariationPreviewIndex].operations
+        : (activeProposalPreview.proposedOperations ?? []);
+
+    for (const [opIdx, op] of activeOps.entries()) {
       if (
         op.operationType === "add_object" ||
         op.operationType === "instantiate_asset" ||
@@ -768,7 +867,7 @@ export function AIProposalPreview3D({ nodes }: { nodes: SceneNode[] }) {
       }
     }
     return out;
-  }, [activeProposalPreview, nodes]);
+  }, [activeProposalPreview, activeVariationPreviewIndex, nodes]);
 
   const measureLine = useMemo(() => {
     const est = activeProposalPreview?.previewData?.estimatedChanges as
@@ -801,7 +900,7 @@ export function AIProposalPreview3D({ nodes }: { nodes: SceneNode[] }) {
             <boxGeometry args={b.size} />
             <meshBasicMaterial color={b.color} wireframe />
           </mesh>
-          <Html position={[0, b.size[1] * 0.5 + 0.12, 0]} center distanceFactor={10}>
+          <Html position={[0, b.size[1] * 0.5 + 0.12, 0]} center distanceFactor={10} zIndexRange={[10, 0]}>
             <div className="pointer-events-none whitespace-nowrap border border-stark-accent bg-stark-canvas/95 px-1.5 py-0.5 font-mono text-[9px] text-stark-accent">
               PREVIEW · {b.label}
             </div>
@@ -811,13 +910,175 @@ export function AIProposalPreview3D({ nodes }: { nodes: SceneNode[] }) {
       {measureLine && (
         <>
           <Line points={measureLine.points} color="#f59e0b" lineWidth={2} />
-          <Html position={measureLine.mid} center distanceFactor={8}>
+          <Html position={measureLine.mid} center distanceFactor={8} zIndexRange={[10, 0]}>
             <div className="pointer-events-none whitespace-nowrap border border-stark-warn bg-stark-canvas/95 px-2 py-0.5 font-mono text-[10px] text-stark-warn">
               PREVIEW DIST: {measureLine.label}
             </div>
           </Html>
         </>
       )}
+    </group>
+  );
+}
+
+export function ViewportRulers3D({ unitSystem }: { unitSystem: LengthUnit }) {
+  const showRuler = useWorkspaceStore((s) => s.showRuler);
+  const interactionMode = useWorkspaceStore((s) => s.interactionMode);
+  if (!showRuler || interactionMode !== "advanced") return null;
+
+  const ticks = [-4, -3, -2, -1, 0, 1, 2, 3, 4];
+  const u = formatUnitShort(unitSystem);
+
+  return (
+    <group userData={{ isEditorHelper: true }}>
+      <Line points={[[-5, 0.015, 0], [5, 0.015, 0]]} color="#ef4444" lineWidth={1.6} />
+      <Line points={[[0, 0.015, -5], [0, 0.015, 5]]} color="#38bdf8" lineWidth={1.6} />
+      <Line points={[[0, 0, 0], [0, 4, 0]]} color="#10b981" lineWidth={1.4} />
+      {ticks.map((t) => (
+        <group key={`rx-${t}`}>
+          <Line points={[[t, 0.015, -0.09], [t, 0.015, 0.09]]} color="#ef4444" lineWidth={1.2} />
+          <Line points={[[-0.09, 0.015, t], [0.09, 0.015, t]]} color="#38bdf8" lineWidth={1.2} />
+          {t !== 0 && t % 2 === 0 && (
+            <>
+              <Html position={[t, 0.08, 0.22]} center distanceFactor={14} zIndexRange={[10, 0]}>
+                <span className="pointer-events-none select-none rounded bg-stark-panel/90 px-1 font-mono text-[8px] text-stark-fault shadow">
+                  {t}{u}
+                </span>
+              </Html>
+              <Html position={[0.22, 0.08, t]} center distanceFactor={14} zIndexRange={[10, 0]}>
+                <span className="pointer-events-none select-none rounded bg-stark-panel/90 px-1 font-mono text-[8px] text-stark-accent shadow">
+                  {t}{u}
+                </span>
+              </Html>
+            </>
+          )}
+        </group>
+      ))}
+      {[1, 2, 3, 4].map((h) => (
+        <group key={`ry-${h}`}>
+          <Line points={[[-0.08, h, 0], [0.08, h, 0]]} color="#10b981" lineWidth={1.2} />
+          <Html position={[0.24, h, 0]} center distanceFactor={14} zIndexRange={[10, 0]}>
+            <span className="pointer-events-none select-none rounded bg-stark-panel/90 px-1 font-mono text-[8px] text-stark-ok shadow">
+              {h}{u}
+            </span>
+          </Html>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+export function WorkplaneVisual3D() {
+  const workplaneEnabled = useWorkspaceStore((s) => s.workplaneEnabled);
+  const workplaneElevation = useWorkspaceStore((s) => s.workplaneElevation);
+  const interactionMode = useWorkspaceStore((s) => s.interactionMode);
+
+  if (!workplaneEnabled || interactionMode !== "advanced") return null;
+
+  return (
+    <group position={[0, workplaneElevation, 0]} userData={{ isEditorHelper: true }}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} userData={{ isEditorHelper: true }}>
+        <planeGeometry args={[12, 12]} />
+        <meshBasicMaterial
+          color="#0ea5e9"
+          transparent
+          opacity={0.1}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+      <gridHelper args={[12, 24, "#38bdf8", "#0284c7"]} />
+    </group>
+  );
+}
+
+export function CommentPins3D({
+  comments,
+  nodes,
+  onSelectCommentNode,
+}: {
+  comments: ProjectCommentItem[];
+  nodes: SceneNode[];
+  onSelectCommentNode: (nodeId: string | null) => void;
+}) {
+  const openPinned = comments.filter(
+    (c) => !c.parentCommentId && !c.resolved && (c.anchorPosition || c.nodeId)
+  );
+  if (openPinned.length === 0) return null;
+
+  return (
+    <group userData={{ isEditorHelper: true }}>
+      {openPinned.map((c) => {
+        const node = c.nodeId ? nodes.find((n) => n.id === c.nodeId) : null;
+        const pos: [number, number, number] | null = c.anchorPosition
+          ? [c.anchorPosition.x, c.anchorPosition.y, c.anchorPosition.z]
+          : node?.transform?.translation
+            ? [
+                node.transform.translation.x,
+                node.transform.translation.y + 0.75,
+                node.transform.translation.z,
+              ]
+            : null;
+        if (!pos) return null;
+        return (
+          <Html key={c.id} position={pos} center distanceFactor={11} zIndexRange={[10, 0]}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectCommentNode(c.nodeId);
+              }}
+              title={`${c.authorName}: ${c.body}`}
+              className="flex items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/70 bg-stark-panel/95 px-2 py-0.5 font-sans text-[10px] font-medium text-amber-600 shadow-lg dark:text-amber-300"
+            >
+              <span>💬</span>
+              <span className="max-w-[90px] truncate">{c.body}</span>
+            </button>
+          </Html>
+        );
+      })}
+    </group>
+  );
+}
+
+export function CollaboratorCursors3D({
+  participants,
+  currentUserId,
+}: {
+  participants: PresenceParticipantItem[];
+  currentUserId?: string | null;
+}) {
+  const others = participants.filter(
+    (p) => p.userId !== currentUserId && p.cursorPosition
+  );
+  if (others.length === 0) return null;
+
+  return (
+    <group userData={{ isEditorHelper: true }}>
+      {others.map((p) => (
+        <group
+          key={p.userId}
+          position={[
+            p.cursorPosition!.x,
+            p.cursorPosition!.y,
+            p.cursorPosition!.z,
+          ]}
+          userData={{ isEditorHelper: true }}
+        >
+          <mesh position={[0, 0.14, 0]} rotation={[Math.PI, 0, 0]}>
+            <coneGeometry args={[0.07, 0.24, 12]} />
+            <meshBasicMaterial color={p.color} />
+          </mesh>
+          <Html position={[0, 0.36, 0]} center distanceFactor={11} zIndexRange={[10, 0]}>
+            <span
+              className="pointer-events-none whitespace-nowrap rounded-full px-2 py-0.5 font-sans text-[10px] font-semibold text-white shadow"
+              style={{ backgroundColor: p.color }}
+            >
+              {p.displayName}
+            </span>
+          </Html>
+        </group>
+      ))}
     </group>
   );
 }

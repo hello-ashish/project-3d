@@ -22,4 +22,5 @@ export {
 export { Panel } from "./Panel";
 export { Spinner, StatusDot } from "./StatusDot";
 export { Card, EmptyState, ProgressBar, Skeleton, Tooltip } from "./SurfacesUI";
+export { ThemeToggleButton } from "./ThemeToggleButton";
 export { ToastProvider, useToast } from "./Toast";

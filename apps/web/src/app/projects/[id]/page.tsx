@@ -45,6 +45,7 @@ import { ErrorBoundary } from "@/components/feedback/ErrorBoundary";
 import { LoadingFrame } from "@/components/feedback/LoadingFrame";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { ElementsLibraryPanel } from "@/components/library/ElementsLibraryPanel";
+import { ComponentMasterEditorModal } from "@/components/library/ComponentMasterEditorModal";
 import { Import3DModelModal } from "@/components/library/Import3DModelModal";
 import { LibraryAssetPreviewModal } from "@/components/library/LibraryAssetPreviewModal";
 import { SaveAsAssetModal } from "@/components/library/SaveAsAssetModal";
@@ -74,6 +75,7 @@ import {
   downloadAuthenticatedFile,
   fetchLibraryAssets,
   getSceneExportGlbUrl,
+  nodeToPasteSnapshot,
   type ExportModelFormat,
   type VersionComparePayload,
 } from "@/lib/api";
@@ -84,9 +86,11 @@ import {
   useDeleteSceneNodeMutation,
   useDuplicateSceneNodeMutation,
   useGeometryEditMutation,
+  useGroupSceneNodesMutation,
   useImportStarkprojMutation,
   useInstantiateLibraryAssetMutation,
   useLibraryAssetsQuery,
+  usePasteSceneNodesMutation,
   useProjectDetailQuery,
   useProjectVersionsQuery,
   useReconstructionsQuery,
@@ -94,6 +98,7 @@ import {
   useRestoreProjectVersionMutation,
   useSceneGraphQuery,
   useUndoSceneMutation,
+  useUngroupSceneNodeMutation,
   useUpdateSceneNodeMutation,
 } from "@/lib/queries";
 import {
@@ -103,6 +108,11 @@ import {
 } from "@/stores/workspace-store";
 import { MyAssetsPanel } from "@/components/library/MyAssetsPanel";
 import { RenameProjectModal } from "@/components/projects/RenameProjectModal";
+import {
+  CommentsPanel,
+  PresentationAndRendersModal,
+  ShareAndEmbedModal,
+} from "@/components/viewport/StudioCollaborationAndViews";
 import { KeyboardShortcutsModal } from "@/components/workspace/KeyboardShortcutsModal";
 import { StudioTopToolbar } from "@/components/workspace/StudioTopToolbar";
 
@@ -145,6 +155,9 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
   const redoMutation = useRedoSceneMutation(projectId);
   const updateNodeMutation = useUpdateSceneNodeMutation(projectId);
   const duplicateNodeMutation = useDuplicateSceneNodeMutation(projectId);
+  const groupNodesMutation = useGroupSceneNodesMutation(projectId);
+  const ungroupNodeMutation = useUngroupSceneNodeMutation(projectId);
+  const pasteNodesMutation = usePasteSceneNodesMutation(projectId);
   const deleteNodeMutation = useDeleteSceneNodeMutation(projectId);
   const geometryEditMutation = useGeometryEditMutation(projectId);
   const instantiateAssetMutation = useInstantiateLibraryAssetMutation(projectId);
@@ -194,6 +207,8 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
     selectedNodeId,
     selectedNodeIds,
     clipboardNodeIds,
+    clipboardSnapshots,
+    duplicateStepState,
     pendingPlacementAsset,
     selectedAssetId,
     activeCaptureSetId,
@@ -223,7 +238,10 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
     triggerCameraCommand,
     setSelectedAssetId,
     setSelectedNodeId,
-    setClipboardNodeIds,
+    setSelectedNodeIds,
+    selectAllNodes,
+    setClipboardSnapshots,
+    setDuplicateStepState,
     setPendingPlacementAsset,
     selectedPointIndices,
     selectionPointCloudNodeId,
@@ -467,9 +485,29 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
                 ? [selectedNode.id]
                 : [];
           if (targets.length > 0) {
+            const key = [...targets].sort().join(",");
+            const step =
+              duplicateStepState && duplicateStepState.sourceIdsKey === key
+                ? duplicateStepState.stepIndex + 1
+                : 1;
+            const offset = {
+              x: Number((0.6 * step).toFixed(4)),
+              y: 0,
+              z: Number((0.6 * step).toFixed(4)),
+            };
+            setDuplicateStepState({
+              sourceIdsKey: key,
+              stepIndex: step,
+              delta: { x: 0.6, y: 0, z: 0.6 },
+            });
             setSaveStatus("saving");
             void Promise.all(
-              targets.map((nid) => duplicateNodeMutation.mutateAsync({ nodeId: nid }))
+              targets.map((nid) =>
+                duplicateNodeMutation.mutateAsync({
+                  nodeId: nid,
+                  input: { offset },
+                })
+              )
             )
               .then(() => setSaveStatus("saved"))
               .catch((err) =>
@@ -488,13 +526,59 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
               : selectedNode
                 ? [selectedNode.id]
                 : [];
-          if (targets.length > 0) {
-            setClipboardNodeIds(targets);
+          const snaps = sceneNodes.filter((n) => targets.includes(n.id));
+          if (snaps.length > 0) {
+            setClipboardSnapshots(snaps);
+            toast.info(`Copied ${snaps.length} object${snaps.length > 1 ? "s" : ""}`);
+          }
+          break;
+        }
+        case "cut_selected": {
+          const targets =
+            selectedNodeIds.length > 0
+              ? selectedNodeIds
+              : selectedNode
+                ? [selectedNode.id]
+                : [];
+          const snaps = sceneNodes.filter((n) => targets.includes(n.id) && !n.locked);
+          if (snaps.length > 0) {
+            e.preventDefault();
+            setClipboardSnapshots(snaps);
+            setSaveStatus("saving");
+            void Promise.all(
+              snaps.map((item) => deleteNodeMutation.mutateAsync(item.id))
+            )
+              .then(() => {
+                setSelectedNodeId(null);
+                setSaveStatus("saved");
+                toast.info(`Cut ${snaps.length} object${snaps.length > 1 ? "s" : ""}`);
+              })
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to cut selection"
+                )
+              );
           }
           break;
         }
         case "paste_clipboard":
-          if (clipboardNodeIds.length > 0) {
+          if (clipboardSnapshots.length > 0) {
+            e.preventDefault();
+            setSaveStatus("saving");
+            void pasteNodesMutation
+              .mutateAsync({
+                items: clipboardSnapshots.map(nodeToPasteSnapshot),
+                offset: { x: 0.6, y: 0, z: 0.6 },
+              })
+              .then(() => setSaveStatus("saved"))
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to paste selection"
+                )
+              );
+          } else if (clipboardNodeIds.length > 0) {
             e.preventDefault();
             setSaveStatus("saving");
             void Promise.all(
@@ -509,6 +593,41 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
               );
           }
           break;
+        case "reset_transform": {
+          const toReset = sceneNodes.filter(
+            (n) => (selectedNodeIds.includes(n.id) || n.id === selectedNodeId) && !n.locked
+          );
+          if (toReset.length > 0) {
+            e.preventDefault();
+            setSaveStatus("saving");
+            void Promise.all(
+              toReset.map((item) => {
+                const h =
+                  item.bounds?.min && item.bounds?.max
+                    ? Math.abs(item.bounds.max.y - item.bounds.min.y)
+                    : 1;
+                return updateNodeMutation.mutateAsync({
+                  nodeId: item.id,
+                  input: {
+                    transform: {
+                      translation: { x: 0, y: Number((h * 0.5).toFixed(4)), z: 0 },
+                      rotation: { x: 0, y: 0, z: 0, w: 1 },
+                      scale: { x: 1, y: 1, z: 1 },
+                    },
+                  },
+                });
+              })
+            )
+              .then(() => setSaveStatus("saved"))
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Reset transform failed"
+                )
+              );
+          }
+          break;
+        }
         case "toggle_help":
           e.preventDefault();
           setShortcutsHelpOpen(true);
@@ -525,13 +644,73 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
           e.preventDefault();
           if (selectedNode) triggerCameraCommand("focus");
           break;
+        case "group_selected": {
+          const targets = sceneNodes.filter(
+            (n) => (selectedNodeIds.includes(n.id) || n.id === selectedNodeId) && !n.locked
+          );
+          if (targets.length >= 2 && !groupNodesMutation.isPending) {
+            e.preventDefault();
+            setSaveStatus("saving");
+            void groupNodesMutation
+              .mutateAsync({
+                nodeIds: targets.map((t) => t.id),
+                name: `Group (${targets.length})`,
+              })
+              .then(() => setSaveStatus("saved"))
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to group selection"
+                )
+              );
+          }
+          break;
+        }
+        case "ungroup_selected": {
+          const targetGroup =
+            selectedNode?.nodeType === "group" && !selectedNode.locked
+              ? selectedNode
+              : sceneNodes.find(
+                  (n) =>
+                    selectedNodeIds.includes(n.id) && n.nodeType === "group" && !n.locked
+                ) ?? null;
+          if (targetGroup && !ungroupNodeMutation.isPending) {
+            e.preventDefault();
+            setSaveStatus("saving");
+            void ungroupNodeMutation
+              .mutateAsync(targetGroup.id)
+              .then(() => {
+                setSelectedNodeId(null);
+                setSaveStatus("saved");
+              })
+              .catch((err) =>
+                setSaveStatus(
+                  "save_failed",
+                  err instanceof Error ? err.message : "Failed to ungroup selection"
+                )
+              );
+          }
+          break;
+        }
+        case "select_all": {
+          const selectableIds = sceneNodes
+            .filter((n) => n.visible && n.nodeType !== "camera")
+            .map((n) => n.id);
+          if (selectableIds.length > 0) {
+            e.preventDefault();
+            selectAllNodes(selectableIds);
+          }
+          break;
+        }
         case "escape":
           if (fullscreenMode) {
             setFullscreenMode(false);
           } else if (pendingPlacementAsset) {
             setPendingPlacementAsset(null);
-          } else {
+          } else if (activeTool !== "select") {
             setActiveTool("select");
+          } else if (selectedNodeId || selectedNodeIds.length > 0) {
+            setSelectedNodeIds([]);
           }
           break;
         case "delete_selected": {
@@ -566,36 +745,47 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
     rootEl.addEventListener("keydown", onKeyDown);
     return () => rootEl.removeEventListener("keydown", onKeyDown);
   }, [
+    activeTool,
     clipboardNodeIds,
+    clipboardSnapshots,
     commandPaletteOpen,
     deleteNodeMutation,
     duplicateNodeMutation,
+    duplicateStepState,
     fullscreenMode,
+    groupNodesMutation,
     hasWorkspaceData,
+    pasteNodesMutation,
     pendingPlacementAsset,
     redoMutation,
     rightPanelOpen,
     sceneData?.canRedo,
     sceneData?.canUndo,
     sceneNodes,
+    selectAllNodes,
     selectedNode,
     selectedNodeId,
     selectedNodeIds,
     setActiveTool,
-    setClipboardNodeIds,
+    setClipboardSnapshots,
     setCommandPaletteOpen,
+    setDuplicateStepState,
     setFullscreenMode,
     setPendingPlacementAsset,
     setRightTab,
     setSaveStatus,
     setSelectedNodeId,
+    setSelectedNodeIds,
     setShortcutsHelpOpen,
     setSnapEnabled,
     snapEnabled,
+    toast,
     toggleFullscreenMode,
     toggleRightPanel,
     triggerCameraCommand,
     undoMutation,
+    ungroupNodeMutation,
+    updateNodeMutation,
   ]);
 
   const handleToolbarDelete = async () => {
@@ -1238,6 +1428,16 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
                                 <Sparkles className="h-3.5 w-3.5" />
                                 <span>AI Assistant</span>
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => setRightTab("comments")}
+                                className={`flex items-center gap-1.5 border-b-2 px-2 py-2 transition-colors ${rightTab === "comments"
+                                  ? "border-stark-accent text-stark-accent"
+                                  : "border-transparent text-stark-muted hover:text-stark-text"
+                                  }`}
+                              >
+                                <span>Comments</span>
+                              </button>
                             </div>
                             <div className="flex items-center gap-1">
                               {rightTab === "ai" && (
@@ -1269,6 +1469,11 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
                                 project={project}
                                 nodes={sceneNodes}
                                 selectedNode={selectedNode}
+                              />
+                            ) : rightTab === "comments" ? (
+                              <CommentsPanel
+                                projectId={project.id}
+                                nodes={sceneNodes}
                               />
                             ) : selectedAsset ? (
                               <AssetInspectorSection
@@ -1644,6 +1849,7 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
                   defaultUnitSystem={project.unitSystem}
                 />
                 <SaveAsAssetModal projectId={project.id} nodes={sceneNodes} />
+                <ComponentMasterEditorModal />
                 <AttributionReportModal
                   projectId={project.id}
                   open={attributionOpen}
@@ -1652,6 +1858,14 @@ function ProjectWorkspaceContent({ projectId }: { projectId: string }) {
                 <RenameProjectModal
                   project={renameModalOpen ? project : null}
                   onClose={() => setRenameModalOpen(false)}
+                />
+                <ShareAndEmbedModal
+                  projectId={project.id}
+                  projectName={project.name}
+                />
+                <PresentationAndRendersModal
+                  projectId={project.id}
+                  projectName={project.name}
                 />
                 <KeyboardShortcutsModal />
               </div>

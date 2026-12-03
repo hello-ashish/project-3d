@@ -7,6 +7,8 @@ import {
   formatUnitShort,
 } from "../src/components/projects/project-meta.ts";
 import { useWorkspaceStore } from "../src/stores/workspace-store.ts";
+import { STARK_THEME_STORAGE_KEY, useThemeStore } from "../src/stores/theme-store.ts";
+import { resolveWorkspaceShortcutAction } from "../src/components/workspace/workspace-shortcuts.ts";
 
 test("project-meta formatters render expected labels and unit abbreviations", () => {
   assert.equal(formatCategoryLabel("building"), "Building");
@@ -104,4 +106,53 @@ test("workspace store tracks dirty/save lifecycle, panel clamping, fullscreen, a
   assert.equal(useWorkspaceStore.getState().activeTool, "select");
   assert.equal(useWorkspaceStore.getState().interactionMode, "simple");
   assert.equal(useWorkspaceStore.getState().bottomPanelOpen, false);
+});
+
+test("theme store toggles between dark and light mode safely", () => {
+  const themeStore = useThemeStore.getState();
+  assert.equal(STARK_THEME_STORAGE_KEY, "stark_theme");
+  assert.equal(themeStore.theme, "dark");
+
+  themeStore.toggleTheme();
+  assert.equal(useThemeStore.getState().theme, "light");
+
+  themeStore.setTheme("dark");
+  assert.equal(useThemeStore.getState().theme, "dark");
+});
+
+test("canva clipboard snapshots, repeat duplicate step, replace target, and shortcuts work", () => {
+  const store = useWorkspaceStore.getState();
+  store.setReplaceTargetNodeId("node-1");
+  assert.equal(useWorkspaceStore.getState().replaceTargetNodeId, "node-1");
+  assert.equal(useWorkspaceStore.getState().leftTab, "elements");
+  assert.equal(useWorkspaceStore.getState().leftPanelOpen, true);
+  store.setReplaceTargetNodeId(null);
+
+  store.setDuplicateStepState({
+    sourceIdsKey: "node-1",
+    stepIndex: 2,
+    delta: { x: 0.6, y: 0, z: 0.6 },
+  });
+  assert.equal(useWorkspaceStore.getState().duplicateStepState?.stepIndex, 2);
+
+  assert.deepEqual(
+    resolveWorkspaceShortcutAction({ key: "x", ctrlKey: true, target: null }),
+    { type: "cut_selected" }
+  );
+  assert.deepEqual(
+    resolveWorkspaceShortcutAction({ key: "r", altKey: true, target: null }),
+    { type: "reset_transform" }
+  );
+  assert.deepEqual(
+    resolveWorkspaceShortcutAction({ key: "g", metaKey: true, target: null }),
+    { type: "group_selected" }
+  );
+  assert.deepEqual(
+    resolveWorkspaceShortcutAction({ key: "G", metaKey: true, shiftKey: true, target: null }),
+    { type: "ungroup_selected" }
+  );
+  assert.deepEqual(
+    resolveWorkspaceShortcutAction({ key: "a", ctrlKey: true, target: null }),
+    { type: "select_all" }
+  );
 });

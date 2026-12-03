@@ -576,27 +576,6 @@ class UpdateSceneRequest(BaseModel):
     set_active: bool | None = Field(default=None, alias="setActive")
 
 
-@router.get(
-    "/{project_id}/scenes",
-    response_model=SceneListResponse,
-    summary="List all scenes belonging to a project",
-)
-def list_project_scenes(
-    project_id: UUID,
-    current_user: UserModel = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> SceneListResponse:
-    project, _ = _get_authorized_project(db=db, project_id=project_id, user_id=current_user.id)
-    scenes = list(
-        db.scalars(
-            select(SceneModel)
-            .where(SceneModel.project_id == project.id)
-            .order_by(asc(SceneModel.created_at))
-        ).all()
-    )
-    return SceneListResponse(items=[_to_scene_schema(s) for s in scenes])
-
-
 @router.post(
     "/{project_id}/scenes",
     response_model=ProjectDetailResponse,

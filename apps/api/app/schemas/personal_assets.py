@@ -74,6 +74,7 @@ class SaveNodeAsAssetRequest(BaseModel):
     category: str = Field(default="custom")
     folder_id: UUID | None = Field(default=None, alias="folderId")
     tags: list[str] = Field(default_factory=list)
+    convert_selection_to_component: bool = Field(default=True, alias="convertSelectionToComponent")
 
 
 class UserAssetFolderOut(BaseModel):

@@ -53,6 +53,7 @@ export function SaveAsAssetModal({ projectId, nodes }: SaveAsAssetModalProps) {
   const [category, setCategory] = useState("custom");
   const [folderId, setFolderId] = useState("");
   const [tagsText, setTagsText] = useState("");
+  const [convertToComponent, setConvertToComponent] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const myAssetsQuery = useMyAssetsQuery({});
@@ -77,6 +78,7 @@ export function SaveAsAssetModal({ projectId, nodes }: SaveAsAssetModalProps) {
         description: description.trim(),
         category,
         folderId: folderId || null,
+        convertSelectionToComponent: convertToComponent,
         tags: tagsText
           .split(",")
           .map((t) => t.trim())
@@ -198,6 +200,23 @@ export function SaveAsAssetModal({ projectId, nodes }: SaveAsAssetModalProps) {
               placeholder="office, custom, walnut"
               className="w-full border border-stark-borderStrong bg-stark-panel px-2.5 py-1.5 text-[11px] text-stark-text"
             />
+          </label>
+
+          <label className="flex items-start gap-2 border border-stark-border bg-stark-panel px-2.5 py-2 text-[10px] text-stark-text">
+            <input
+              type="checkbox"
+              checked={convertToComponent}
+              onChange={(e) => setConvertToComponent(e.target.checked)}
+              className="mt-0.5 accent-stark-accent"
+            />
+            <span>
+              <strong className="block text-[10px] font-semibold">
+                Convert selection into linked Component Instance
+              </strong>
+              <span className="text-[9px] text-stark-muted">
+                Preserves hierarchy, materials, and provenance so Master Component edits propagate across instances.
+              </span>
+            </span>
           </label>
 
           {error && (

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import {
+  Boxes,
   Check,
   Eye,
   Folder,
@@ -75,6 +76,7 @@ export function MyAssetsPanel({
 
   const setImportModelModalOpen = useWorkspaceStore((s) => s.setImportModelModalOpen);
   const setPreviewLibraryAssetId = useWorkspaceStore((s) => s.setPreviewLibraryAssetId);
+  const setEditingMasterComponent = useWorkspaceStore((s) => s.setEditingMasterComponent);
   const setPendingPlacementAsset = useWorkspaceStore((s) => s.setPendingPlacementAsset);
   const setCenterTab = useWorkspaceStore((s) => s.setCenterTab);
   const setSelectedNodeId = useWorkspaceStore((s) => s.setSelectedNodeId);
@@ -399,7 +401,7 @@ export function MyAssetsPanel({
                       fallbackThumbnailUrl={thumbSrc || null}
                     />
                     <span className="absolute left-1 top-1 border border-stark-border bg-stark-surface/90 px-1 py-0.5 text-[8px] uppercase text-cyan-300">
-                      {(item.sourceFormat || item.assetType || "3D").toUpperCase()}
+                      {(item.sourceFormat || item.assetType || "3D").toUpperCase()} · v{item.version}
                     </span>
                     <button
                       type="button"
@@ -488,6 +490,19 @@ export function MyAssetsPanel({
                           >
                             <Plus className="h-2.5 w-2.5" />
                             Add
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit Master Component"
+                            onClick={() =>
+                              setEditingMasterComponent({
+                                assetDefinitionId: item.id,
+                                projectId,
+                              })
+                            }
+                            className="border border-stark-border bg-stark-surface p-1 text-stark-accent hover:border-stark-accent"
+                          >
+                            <Boxes className="h-2.5 w-2.5" />
                           </button>
                           <button
                             type="button"

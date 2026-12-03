@@ -103,7 +103,9 @@ AIOperationType = Literal[
     "apply_material",
     "delete_object",
     "duplicate_object",
+    "replace_object",
     "group_objects",
+    "ungroup_objects",
     "align_objects",
     "create_parametric_wall",
     "create_room",
@@ -176,6 +178,21 @@ class AIValidationReport(BaseModel):
     scene_version_sequence: int = Field(alias="sceneVersionSequence")
 
 
+class AIPreviewVariation(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    title: str
+    description: str = ""
+    style: str | None = None
+    asset_choices: list[str] = Field(default_factory=list, alias="assetChoices")
+    material_choices: list[str] = Field(default_factory=list, alias="materialChoices")
+    dimensions: dict[str, Any] = Field(default_factory=dict)
+    assumptions: list[str] = Field(default_factory=list)
+    operations: list[StructuredAIOperation] = Field(default_factory=list)
+    preview_data: dict[str, Any] | None = Field(default=None, alias="previewData")
+
+
 class AIPreviewData(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -189,6 +206,10 @@ class AIPreviewData(BaseModel):
         default_factory=dict, alias="estimatedChanges"
     )
     warnings: list[str] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    variations: list[AIPreviewVariation] = Field(default_factory=list)
+    usage_metrics: dict[str, Any] | None = Field(default=None, alias="usageMetrics")
 
 
 class AIProposal(BaseModel):

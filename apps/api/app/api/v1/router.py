@@ -7,6 +7,7 @@ from app.api.v1.endpoints import (
     assets,
     auth,
     capture_sets,
+    collaboration,
     health,
     library,
     materials,
@@ -36,3 +37,4 @@ api_router.include_router(ai.router)
 api_router.include_router(personal_assets.router)
 api_router.include_router(versions.router)
 api_router.include_router(package.router)
+api_router.include_router(collaboration.router)

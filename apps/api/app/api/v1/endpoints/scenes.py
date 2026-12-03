@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Body, Depends, Response, status
 from sqlalchemy import asc, delete as sa_delete, desc, func, select
 from sqlalchemy.orm import Session
 from stark_operation_schema import EditOperation, GeometryReference, OperationTarget
@@ -38,15 +38,27 @@ from app.schemas.scene import (
     AddWallOpeningRequest,
     AlignDistributeRequest,
     BatchTransformRequest,
+    BooleanCsgRequest,
+    ComponentMasterDetailResponse,
+    ComponentVariantSpec,
     CreateAnnotationRequest,
     CreateArchitecturalComponentRequest,
     CreateGroupNodeRequest,
     DuplicateNodeRequest,
     GeometryEditRequest,
     GroupNodesRequest,
+    PasteNodesRequest,
+    ReplaceAllComponentInstancesRequest,
+    ReplaceNodeAssetRequest,
+    CreateFloorplanRoomRequest,
+    CreateFloorplanWallRequest,
     SceneGraphResponse,
+    SplitFloorplanWallRequest,
+    SwitchVariantRequest,
+    SyncComponentInstancesRequest,
     UngroupNodeRequest,
     UpdateArchitecturalComponentRequest,
+    UpdateMasterComponentRequest,
     UpdateNodeParametersRequest,
     UpdateSceneNodeRequest,
 )
@@ -383,6 +395,7 @@ def _record_operation(
         applied_at=now,
     )
     db.add(op)
+    db.flush()
     project.updated_at = now
     scene.updated_at = now
     db.add(project)
@@ -801,9 +814,24 @@ def delete_scene_node(
     if node.locked:
         raise AppError("Unlock node before deleting.", code="NODE_LOCKED", status_code=409)
 
-    snap = _snapshot_node(node)
+    all_nodes = list(
+        db.scalars(select(SceneNodeModel).where(SceneNodeModel.scene_id == scene.id)).all()
+    )
+    children_by_parent: dict[UUID | None, list[SceneNodeModel]] = {}
+    for candidate in all_nodes:
+        children_by_parent.setdefault(candidate.parent_id, []).append(candidate)
+
+    subtree: list[SceneNodeModel] = []
+    queue: list[SceneNodeModel] = [node]
+    while queue:
+        cur = queue.pop(0)
+        subtree.append(cur)
+        queue.extend(children_by_parent.get(cur.id, []))
+
+    subtree_snaps = [_snapshot_node(item) for item in subtree]
+    delete_ids = [s["id"] for s in reversed(subtree_snaps)]
     op_type = "annotation.delete" if node.node_type == "annotation" else "node.delete"
-    db.delete(node)
+    _delete_nodes_by_ids(db, scene.id, [item.id for item in subtree])
     _record_operation(
         db=db,
         project=project,
@@ -813,10 +841,13 @@ def delete_scene_node(
         target=OperationTarget(
             sceneId=scene.id,
             nodeId=node_id,
-            representationId=UUID(snap["representationId"]) if snap["representationId"] else None,
+            nodeIds=[item.id for item in subtree] if len(subtree) > 1 else [],
+            representationId=UUID(subtree_snaps[0]["representationId"])
+            if subtree_snaps[0]["representationId"]
+            else None,
         ),
-        payload={"deleteCreatedNodeId": str(node_id)},
-        inverse_payload={"createdNodeSnapshot": snap},
+        payload={"deleteNodeIds": delete_ids},
+        inverse_payload={"restoreNodeSnapshots": subtree_snaps},
     )
     db.commit()
     return _build_scene_graph_response(db, project, scene)
@@ -1220,6 +1251,22 @@ def execute_geometry_edit(
     return _build_scene_graph_response(db, project, scene)
 
 
+def _delete_nodes_by_ids(db: Session, scene_id: UUID, node_ids: list[UUID]) -> None:
+    if not node_ids:
+        return
+    id_set = set(node_ids)
+    db.execute(
+        sa_delete(SceneNodeModel).where(
+            SceneNodeModel.scene_id == scene_id,
+            SceneNodeModel.id.in_(node_ids),
+        )
+    )
+    for cached_obj in list(db.identity_map.values()):
+        if isinstance(cached_obj, SceneNodeModel) and cached_obj.id in id_set:
+            db.expunge(cached_obj)
+    db.flush()
+
+
 def _apply_operation_direction(
     db: Session,
     scene: SceneModel,
@@ -1308,16 +1355,41 @@ def _apply_operation_direction(
             db.flush()
 
     if isinstance(op_payload.get("deleteNodeIds"), list):
-        for raw_id in op_payload["deleteNodeIds"]:
-            existing = db.scalar(
-                select(SceneNodeModel).where(
-                    SceneNodeModel.id == UUID(str(raw_id)),
-                    SceneNodeModel.scene_id == scene.id,
+        _delete_nodes_by_ids(
+            db, scene.id, [UUID(str(raw_id)) for raw_id in op_payload["deleteNodeIds"]]
+        )
+
+    if isinstance(op_payload.get("sceneMetadataPatch"), dict):
+        scene.metadata_json = copy.deepcopy(op_payload["sceneMetadataPatch"])
+        db.add(scene)
+        db.flush()
+
+    if isinstance(op_payload.get("assetDefPatch"), dict):
+        ad_patch = op_payload["assetDefPatch"]
+        raw_ad_id = ad_patch.get("id")
+        if raw_ad_id:
+            ad_row = db.scalar(
+                select(AssetDefinitionModel).where(
+                    AssetDefinitionModel.id == UUID(str(raw_ad_id))
                 )
             )
-            if existing is not None:
-                db.delete(existing)
-        db.flush()
+            if ad_row is not None:
+                for col_key, attr in (
+                    ("name", "name"),
+                    ("description", "description"),
+                    ("version", "version"),
+                    ("defaultParameters", "default_parameters"),
+                    ("defaultMaterial", "default_material"),
+                    ("variants", "variants"),
+                    ("modelStorageKey", "model_storage_key"),
+                    ("polygonCount", "polygon_count"),
+                    ("defaultDimensions", "default_dimensions"),
+                    ("metadata", "metadata_json"),
+                ):
+                    if col_key in ad_patch:
+                        setattr(ad_row, attr, copy.deepcopy(ad_patch[col_key]))
+                db.add(ad_row)
+                db.flush()
 
 
 @router.post(
@@ -2175,7 +2247,6 @@ def add_wall_opening(
         next_material_overrides=node.material_overrides,
     )
 
-
 def _transform_dict_to_mat4(tr: dict[str, Any] | None) -> Any:
     import math
     import numpy as np
@@ -2314,88 +2385,153 @@ def duplicate_scene_node(
         raise AppError("Scene node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
 
     off = (payload.offset if payload and payload.offset else Vector3(x=1.25, y=0.0, z=0.0))
-    tr = copy.deepcopy(src.transform or Transform3D().model_dump(mode="json"))
-    t_dict = tr.setdefault("translation", {"x": 0.0, "y": 0.0, "z": 0.0})
-    t_dict["x"] = round(float(t_dict.get("x", 0.0)) + float(off.x), 4)
-    t_dict["y"] = round(float(t_dict.get("y", 0.0)) + float(off.y), 4)
-    t_dict["z"] = round(float(t_dict.get("z", 0.0)) + float(off.z), 4)
-
-    new_bounds = recompute_node_world_bounds(
-        db, src, tr, old_transform=src.transform
+    all_nodes = list(
+        db.scalars(select(SceneNodeModel).where(SceneNodeModel.scene_id == scene.id)).all()
     )
+    children_by_parent: dict[UUID | None, list[SceneNodeModel]] = {}
+    for candidate in all_nodes:
+        children_by_parent.setdefault(candidate.parent_id, []).append(candidate)
 
-    new_rep_id = None
-    src_rep = (
-        db.scalar(select(RepresentationModel).where(RepresentationModel.id == src.representation_id))
-        if src.representation_id
-        else None
-    )
-    if src_rep is not None:
-        src_asset = db.scalar(select(AssetModel).where(AssetModel.id == src_rep.asset_id))
-        if src_asset is not None:
-            raw_bytes = get_storage_adapter().get_bytes(src_asset.storage_key)
-            if src_rep.format.lower() == "glb":
-                _, rep_copy = _persist_new_glb_representation(
-                    db=db,
-                    project=project,
-                    scene=scene,
-                    source_rep=src_rep,
-                    glb_bytes=raw_bytes,
-                    bounds=src_rep.bounds,
-                    triangle_count=int(src_rep.element_count or 0),
-                    label=f"copy_{src.name[:24].replace(' ', '_')}",
-                    op_tag="duplicate",
-                )
+    subtree: list[SceneNodeModel] = []
+    queue: list[SceneNodeModel] = [src]
+    while queue:
+        cur = queue.pop(0)
+        subtree.append(cur)
+        queue.extend(
+            sorted(children_by_parent.get(cur.id, []), key=lambda item: item.sort_order)
+        )
+
+    id_map: dict[UUID, UUID] = {}
+    created_nodes: list[SceneNodeModel] = []
+    created_snaps: list[dict[str, Any]] = []
+    primary_rep_id: UUID | None = None
+
+    for idx, orig in enumerate(subtree):
+        tr = copy.deepcopy(orig.transform or Transform3D().model_dump(mode="json"))
+        if idx == 0:
+            t_dict = tr.setdefault("translation", {"x": 0.0, "y": 0.0, "z": 0.0})
+            t_dict["x"] = round(float(t_dict.get("x", 0.0)) + float(off.x), 4)
+            t_dict["y"] = round(float(t_dict.get("y", 0.0)) + float(off.y), 4)
+            t_dict["z"] = round(float(t_dict.get("z", 0.0)) + float(off.z), 4)
+            new_bounds = recompute_node_world_bounds(
+                db, orig, tr, old_transform=orig.transform
+            )
+            cloned_parent_id = orig.parent_id
+            cloned_name = (
+                payload.name.strip()
+                if payload and payload.name
+                else f"{orig.name} (Copy)"
+            )
+            cloned_sort = orig.sort_order + 1
+        else:
+            cloned_parent_id = id_map.get(orig.parent_id, orig.parent_id) if orig.parent_id else None
+            cloned_name = orig.name
+            cloned_sort = orig.sort_order
+            if isinstance(orig.bounds, dict) and orig.bounds.get("min") and orig.bounds.get("max"):
+                b_min = orig.bounds["min"]
+                b_max = orig.bounds["max"]
+                new_bounds = {
+                    "min": {
+                        "x": round(float(b_min.get("x", 0.0)) + float(off.x), 4),
+                        "y": round(float(b_min.get("y", 0.0)) + float(off.y), 4),
+                        "z": round(float(b_min.get("z", 0.0)) + float(off.z), 4),
+                    },
+                    "max": {
+                        "x": round(float(b_max.get("x", 0.0)) + float(off.x), 4),
+                        "y": round(float(b_max.get("y", 0.0)) + float(off.y), 4),
+                        "z": round(float(b_max.get("z", 0.0)) + float(off.z), 4),
+                    },
+                }
             else:
-                _, rep_copy = _persist_new_ply_representation(
-                    db=db,
-                    project=project,
-                    scene=scene,
-                    source_rep=src_rep,
-                    ply_bytes=raw_bytes,
-                    bounds=src_rep.bounds,
-                    element_count=int(src_rep.element_count or 0),
-                    label=f"copy_{src.name[:24].replace(' ', '_')}",
-                    op_tag="duplicate",
-                )
-            new_rep_id = rep_copy.id
+                new_bounds = copy.deepcopy(orig.bounds)
 
-    copy_node = SceneNodeModel(
-        scene_id=scene.id,
-        parent_id=src.parent_id,
-        name=(payload.name.strip() if payload and payload.name else f"{src.name} (Copy)"),
-        node_type=src.node_type,
-        transform=tr,
-        visible=src.visible,
-        locked=False,
-        representation_id=new_rep_id,
-        asset_definition_id=src.asset_definition_id,
-        asset_version=src.asset_version,
-        geometry_type=src.geometry_type,
-        parametric_config=copy.deepcopy(src.parametric_config),
-        material_overrides=copy.deepcopy(src.material_overrides),
-        instance_properties=copy.deepcopy(src.instance_properties),
-        bounds=new_bounds,
-        sort_order=src.sort_order + 1,
-        metadata_json=copy.deepcopy(src.metadata_json or {}),
-    )
-    db.add(copy_node)
-    db.flush()
-    if new_rep_id:
-        rep_row = db.scalar(select(RepresentationModel).where(RepresentationModel.id == new_rep_id))
-        if rep_row:
-            rep_row.node_id = copy_node.id
-            db.add(rep_row)
+        new_rep_id = None
+        src_rep = (
+            db.scalar(
+                select(RepresentationModel).where(RepresentationModel.id == orig.representation_id)
+            )
+            if orig.representation_id
+            else None
+        )
+        if src_rep is not None:
+            src_asset = db.scalar(select(AssetModel).where(AssetModel.id == src_rep.asset_id))
+            if src_asset is not None:
+                raw_bytes = get_storage_adapter().get_bytes(src_asset.storage_key)
+                if src_rep.format.lower() == "glb":
+                    _, rep_copy = _persist_new_glb_representation(
+                        db=db,
+                        project=project,
+                        scene=scene,
+                        source_rep=src_rep,
+                        glb_bytes=raw_bytes,
+                        bounds=src_rep.bounds,
+                        triangle_count=int(src_rep.element_count or 0),
+                        label=f"copy_{orig.name[:24].replace(' ', '_')}",
+                        op_tag="duplicate",
+                    )
+                else:
+                    _, rep_copy = _persist_new_ply_representation(
+                        db=db,
+                        project=project,
+                        scene=scene,
+                        source_rep=src_rep,
+                        ply_bytes=raw_bytes,
+                        bounds=src_rep.bounds,
+                        element_count=int(src_rep.element_count or 0),
+                        label=f"copy_{orig.name[:24].replace(' ', '_')}",
+                        op_tag="duplicate",
+                    )
+                new_rep_id = rep_copy.id
 
+        copy_node = SceneNodeModel(
+            scene_id=scene.id,
+            parent_id=cloned_parent_id,
+            name=cloned_name,
+            node_type=orig.node_type,
+            transform=tr,
+            visible=orig.visible,
+            locked=False,
+            representation_id=new_rep_id,
+            asset_definition_id=orig.asset_definition_id,
+            asset_version=orig.asset_version,
+            geometry_type=orig.geometry_type,
+            parametric_config=copy.deepcopy(orig.parametric_config),
+            material_overrides=copy.deepcopy(orig.material_overrides),
+            instance_properties=copy.deepcopy(orig.instance_properties),
+            bounds=new_bounds,
+            sort_order=cloned_sort,
+            metadata_json=copy.deepcopy(orig.metadata_json or {}),
+        )
+        db.add(copy_node)
+        db.flush()
+        id_map[orig.id] = copy_node.id
+        if idx == 0:
+            primary_rep_id = new_rep_id
+        if new_rep_id:
+            rep_row = db.scalar(
+                select(RepresentationModel).where(RepresentationModel.id == new_rep_id)
+            )
+            if rep_row:
+                rep_row.node_id = copy_node.id
+                db.add(rep_row)
+        created_nodes.append(copy_node)
+        created_snaps.append(_snapshot_node(copy_node))
+
+    root_copy = created_nodes[0]
     _record_operation(
         db=db,
         project=project,
         scene=scene,
         user_id=auth.user.id,
         op_type="geometry.duplicate",
-        target=OperationTarget(sceneId=scene.id, nodeId=copy_node.id, representationId=new_rep_id),
-        payload={"createdNodeSnapshot": _snapshot_node(copy_node)},
-        inverse_payload={"deleteCreatedNodeId": str(copy_node.id)},
+        target=OperationTarget(
+            sceneId=scene.id,
+            nodeId=root_copy.id,
+            nodeIds=[item.id for item in created_nodes] if len(created_nodes) > 1 else [],
+            representationId=primary_rep_id,
+        ),
+        payload={"restoreNodeSnapshots": created_snaps},
+        inverse_payload={"deleteNodeIds": [s["id"] for s in reversed(created_snaps)]},
     )
     db.commit()
     return _build_scene_graph_response(db, project, scene)
@@ -2792,3 +2928,1870 @@ def delete_wall_opening(
         next_params=params,
         next_material_overrides=node.material_overrides,
     )
+
+
+@router.post(
+    "/scene/nodes/paste",
+    response_model=SceneGraphResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Paste copied or cut scene node snapshots into the active scene with atomic Undo/Redo",
+)
+def paste_scene_nodes(
+    project_id: UUID,
+    payload: PasteNodesRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    existing_ids = set(
+        db.scalars(select(SceneNodeModel.id).where(SceneNodeModel.scene_id == scene.id)).all()
+    )
+    storage = get_storage_adapter()
+    id_remap: dict[UUID, UUID] = {}
+    created_nodes: list[SceneNodeModel] = []
+    off = payload.offset
+
+    for item in payload.items:
+        tr = item.transform.model_dump(mode="json")
+        # Offset only top-level pasted roots (children inherit parent transform offset)
+        is_child_of_pasted = item.parent_id is not None and any(
+            it.source_id == item.parent_id for it in payload.items
+        )
+        if not is_child_of_pasted:
+            tr["translation"]["x"] = round(float(tr["translation"].get("x", 0.0)) + float(off.x), 4)
+            tr["translation"]["y"] = round(float(tr["translation"].get("y", 0.0)) + float(off.y), 4)
+            tr["translation"]["z"] = round(float(tr["translation"].get("z", 0.0)) + float(off.z), 4)
+
+        new_rep_id: UUID | None = None
+        src_rep = (
+            db.scalar(select(RepresentationModel).where(RepresentationModel.id == item.representation_id))
+            if item.representation_id
+            else None
+        )
+        if src_rep is not None:
+            src_asset = db.scalar(select(AssetModel).where(AssetModel.id == src_rep.asset_id))
+            if src_asset is not None:
+                try:
+                    raw_bytes = storage.get_bytes(src_asset.storage_key)
+                except FileNotFoundError:
+                    raw_bytes = None
+                if raw_bytes is not None:
+                    if src_rep.format.lower() == "glb":
+                        _, rep_copy = _persist_new_glb_representation(
+                            db=db,
+                            project=project,
+                            scene=scene,
+                            source_rep=src_rep,
+                            glb_bytes=raw_bytes,
+                            bounds=src_rep.bounds,
+                            triangle_count=int(src_rep.element_count or 0),
+                            label=f"paste_{item.name[:24].replace(' ', '_')}",
+                            op_tag="paste",
+                        )
+                    else:
+                        _, rep_copy = _persist_new_ply_representation(
+                            db=db,
+                            project=project,
+                            scene=scene,
+                            source_rep=src_rep,
+                            ply_bytes=raw_bytes,
+                            bounds=src_rep.bounds,
+                            element_count=int(src_rep.element_count or 0),
+                            label=f"paste_{item.name[:24].replace(' ', '_')}",
+                            op_tag="paste",
+                        )
+                    new_rep_id = rep_copy.id
+
+        resolved_parent: UUID | None = None
+        if item.parent_id and item.parent_id in id_remap:
+            resolved_parent = id_remap[item.parent_id]
+        elif item.parent_id and item.parent_id in existing_ids:
+            resolved_parent = item.parent_id
+
+        new_bounds = copy.deepcopy(item.bounds)
+        if not is_child_of_pasted and new_bounds and isinstance(new_bounds.get("min"), dict):
+            new_bounds = {
+                "min": {
+                    "x": round(float(new_bounds["min"]["x"]) + float(off.x), 4),
+                    "y": round(float(new_bounds["min"]["y"]) + float(off.y), 4),
+                    "z": round(float(new_bounds["min"]["z"]) + float(off.z), 4),
+                },
+                "max": {
+                    "x": round(float(new_bounds["max"]["x"]) + float(off.x), 4),
+                    "y": round(float(new_bounds["max"]["y"]) + float(off.y), 4),
+                    "z": round(float(new_bounds["max"]["z"]) + float(off.z), 4),
+                },
+            }
+
+        pasted = SceneNodeModel(
+            scene_id=scene.id,
+            parent_id=resolved_parent,
+            name=(item.name if item.name.endswith("(Copy)") else f"{item.name} (Copy)"),
+            node_type=item.node_type,
+            transform=tr,
+            visible=item.visible,
+            locked=False,
+            representation_id=new_rep_id,
+            asset_definition_id=item.asset_definition_id,
+            asset_version=item.asset_version,
+            geometry_type=item.geometry_type,
+            parametric_config=copy.deepcopy(item.parametric_config),
+            material_overrides=copy.deepcopy(item.material_overrides),
+            instance_properties=copy.deepcopy(item.instance_properties),
+            bounds=new_bounds,
+            sort_order=item.sort_order + 1,
+            metadata_json=copy.deepcopy(item.metadata or {}),
+        )
+        db.add(pasted)
+        db.flush()
+        if item.source_id:
+            id_remap[item.source_id] = pasted.id
+        if new_rep_id:
+            rep_row = db.scalar(select(RepresentationModel).where(RepresentationModel.id == new_rep_id))
+            if rep_row:
+                rep_row.node_id = pasted.id
+                db.add(rep_row)
+        created_nodes.append(pasted)
+
+    snaps = [_snapshot_node(n) for n in created_nodes]
+    created_ids = [str(n.id) for n in created_nodes]
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="node.create",
+        target=OperationTarget(sceneId=scene.id, nodeId=created_nodes[0].id if len(created_nodes) == 1 else None, representationId=None),
+        payload={"restoreNodeSnapshots": snaps},
+        inverse_payload={"deleteNodeIds": created_ids},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+def _resolve_asset_glb_and_meta(
+    db: Session,
+    asset_def: AssetDefinitionModel,
+    variant_id: str | None = None,
+    override_materials: dict[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any], int, dict[str, Any], str, dict[str, Any], str]:
+    from app.services.library_catalog import build_library_asset_glb
+    from app.services.parametric_engine import (
+        PARAMETRIC_DEFINITIONS,
+        validate_and_normalize_parameters,
+    )
+
+    variant_overrides: dict[str, Any] = {}
+    variant_label = ""
+    if variant_id:
+        for v in asset_def.variants or []:
+            if isinstance(v, dict) and v.get("id") == variant_id:
+                variant_overrides = copy.deepcopy(v.get("overrides") or {})
+                variant_label = str(v.get("name") or "")
+                break
+
+    params = copy.deepcopy(asset_def.default_parameters or {})
+    params.update(variant_overrides)
+    asset_meta = asset_def.metadata_json or {}
+    effective_slug = asset_meta.get("sourceSlug") or asset_def.slug
+    if effective_slug in PARAMETRIC_DEFINITIONS:
+        params = validate_and_normalize_parameters(effective_slug, params)
+
+    mat_overrides = (
+        copy.deepcopy(override_materials)
+        if override_materials is not None
+        else (copy.deepcopy(variant_overrides) if variant_overrides else None)
+    )
+    tri_count = int(asset_def.polygon_count or 12)
+    local_bounds = asset_meta.get("bounds") or {
+        "min": {"x": -0.5, "y": -0.5, "z": -0.5},
+        "max": {"x": 0.5, "y": 0.5, "z": 0.5},
+    }
+    if asset_def.source_kind == "user" and asset_def.geometry_type != "parametric" and asset_def.model_storage_key:
+        try:
+            glb_bytes = get_storage_adapter().get_bytes(asset_def.model_storage_key)
+        except FileNotFoundError as exc:
+            raise AppError(
+                "Stored asset model binary is unavailable.",
+                code="PERSONAL_ASSET_FILE_MISSING",
+                status_code=404,
+            ) from exc
+    else:
+        glb_bytes, gen_meta = build_library_asset_glb(
+            effective_slug,
+            params,
+            variant_overrides=(mat_overrides or None),
+        )
+        tri_count = int(gen_meta.get("triangleCount") or tri_count)
+        local_bounds = gen_meta.get("bounds") or local_bounds
+
+    return glb_bytes, local_bounds, tri_count, params, effective_slug, (mat_overrides or {}), variant_label
+
+
+@router.post(
+    "/scene/nodes/{node_id}/replace-asset",
+    response_model=SceneGraphResponse,
+    summary="Replace an existing scene node with another library or personal asset while preserving its transform",
+)
+def replace_node_asset(
+    project_id: UUID,
+    node_id: UUID,
+    payload: ReplaceNodeAssetRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    node = db.scalar(
+        select(SceneNodeModel).where(SceneNodeModel.id == node_id, SceneNodeModel.scene_id == scene.id)
+    )
+    if node is None:
+        raise AppError("Scene node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+    if node.locked:
+        raise AppError("Unlock node before replacing its asset.", code="NODE_LOCKED", status_code=409)
+
+    asset_def = db.scalar(
+        select(AssetDefinitionModel).where(AssetDefinitionModel.id == payload.library_asset_id)
+    )
+    if asset_def is None:
+        raise AppError("Replacement library asset not found.", code="LIBRARY_ASSET_NOT_FOUND", status_code=404)
+    if not asset_def.is_public and asset_def.owner_id != auth.user.id:
+        raise AppError("You do not have permission to access this asset.", code="FORBIDDEN", status_code=403)
+
+    override_mats = node.material_overrides if (payload.preserve_materials and node.material_overrides) else None
+    glb_bytes, local_bounds, tri_count, params, effective_slug, mat_overrides, variant_label = _resolve_asset_glb_and_meta(
+        db=db,
+        asset_def=asset_def,
+        variant_id=payload.variant_id,
+        override_materials=override_mats,
+    )
+
+    _, rep = _persist_new_glb_representation(
+        db=db,
+        project=project,
+        scene=scene,
+        source_rep=None,
+        glb_bytes=glb_bytes,
+        bounds=local_bounds,
+        triangle_count=tri_count,
+        label=f"replace_{asset_def.slug.replace('.', '_')}",
+        op_tag="replace_asset",
+    )
+    rep.node_id = node.id
+    db.add(rep)
+
+    cur_tr = copy.deepcopy(node.transform or Transform3D().model_dump(mode="json"))
+    new_bounds = compute_transformed_world_bounds(local_bounds, cur_tr)
+    next_name = node.name if payload.preserve_name else asset_def.name
+    next_inst = {
+        **(node.instance_properties or {}),
+        "variantId": payload.variant_id,
+        "variantName": variant_label or None,
+    }
+    next_meta = {
+        **(node.metadata_json or {}),
+        "librarySlug": effective_slug,
+        "categoryId": asset_def.category_id or asset_def.category,
+        "subcategoryId": asset_def.subcategory_id or asset_def.subcategory,
+        "assetType": asset_def.asset_type,
+        "evidenceType": "library_asset",
+        "format": "glb",
+    }
+
+    old_patch = {
+        "name": node.name,
+        "representationId": str(node.representation_id) if node.representation_id else None,
+        "assetDefinitionId": str(node.asset_definition_id) if node.asset_definition_id else None,
+        "assetVersion": node.asset_version,
+        "geometryType": node.geometry_type,
+        "parametricConfig": copy.deepcopy(node.parametric_config),
+        "materialOverrides": copy.deepcopy(node.material_overrides),
+        "instanceProperties": copy.deepcopy(node.instance_properties),
+        "bounds": copy.deepcopy(node.bounds),
+        "metadata": copy.deepcopy(node.metadata_json),
+    }
+    new_patch = {
+        "name": next_name,
+        "representationId": str(rep.id),
+        "assetDefinitionId": str(asset_def.id),
+        "assetVersion": asset_def.version,
+        "geometryType": asset_def.geometry_type,
+        "parametricConfig": params,
+        "materialOverrides": mat_overrides or None,
+        "instanceProperties": next_inst,
+        "bounds": new_bounds,
+        "metadata": next_meta,
+    }
+
+    _apply_node_patch(node, new_patch)
+    db.add(node)
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="representation.attach",
+        target=OperationTarget(sceneId=scene.id, nodeId=node.id, representationId=rep.id),
+        payload={"multiNodePatch": [{"nodeId": str(node.id), "patch": new_patch}]},
+        inverse_payload={"multiNodePatch": [{"nodeId": str(node.id), "patch": old_patch}]},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.post(
+    "/scene/nodes/{node_id}/make-unique",
+    response_model=SceneGraphResponse,
+    summary="Detach an instance into its own unique personal component definition",
+)
+def make_component_unique(
+    project_id: UUID,
+    node_id: UUID,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    node = db.scalar(
+        select(SceneNodeModel).where(SceneNodeModel.id == node_id, SceneNodeModel.scene_id == scene.id)
+    )
+    if node is None:
+        raise AppError("Scene node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+    if node.locked:
+        raise AppError("Unlock node before making it unique.", code="NODE_LOCKED", status_code=409)
+    if not node.asset_definition_id:
+        raise AppError("Node is not linked to a shared component definition.", code="NOT_A_COMPONENT", status_code=400)
+
+    src_def = db.scalar(
+        select(AssetDefinitionModel).where(AssetDefinitionModel.id == node.asset_definition_id)
+    )
+    if src_def is None:
+        raise AppError("Source component definition not found.", code="LIBRARY_ASSET_NOT_FOUND", status_code=404)
+
+    storage = get_storage_adapter()
+    new_model_key: str | None = None
+    if node.representation_id:
+        rep = db.scalar(select(RepresentationModel).where(RepresentationModel.id == node.representation_id))
+        if rep is not None:
+            asset_row = db.scalar(select(AssetModel).where(AssetModel.id == rep.asset_id))
+            if asset_row is not None:
+                try:
+                    raw = storage.get_bytes(asset_row.storage_key)
+                    new_model_key = f"personal_assets/{auth.user.id}/unique_{uuid.uuid4().hex[:12]}.glb"
+                    storage.put_bytes(new_model_key, raw)
+                except FileNotFoundError:
+                    new_model_key = None
+
+    unique_slug = f"user.unique.{uuid.uuid4().hex[:10]}"
+    meta_copy = copy.deepcopy(src_def.metadata_json or {})
+    meta_copy["sourceSlug"] = meta_copy.get("sourceSlug") or src_def.slug
+    meta_copy["uniqueFromDefinitionId"] = str(src_def.id)
+    unique_def = AssetDefinitionModel(
+        slug=unique_slug,
+        name=f"{node.name} (Unique)",
+        description=src_def.description or "Unique component fork",
+        category=src_def.category,
+        subcategory=src_def.subcategory,
+        category_id=src_def.category_id or src_def.category,
+        subcategory_id=src_def.subcategory_id or src_def.subcategory,
+        tags=list(src_def.tags or []),
+        geometry_type=node.geometry_type or src_def.geometry_type,
+        default_parameters=copy.deepcopy(node.parametric_config or src_def.default_parameters or {}),
+        default_dimensions=copy.deepcopy(src_def.default_dimensions or {}),
+        asset_type=src_def.asset_type,
+        source_kind="user",
+        owner_id=auth.user.id,
+        is_public=False,
+        model_storage_key=new_model_key or src_def.model_storage_key,
+        polygon_count=src_def.polygon_count,
+        variants=[],
+        metadata_json=meta_copy,
+    )
+    db.add(unique_def)
+    db.flush()
+
+    old_patch = {
+        "assetDefinitionId": str(node.asset_definition_id),
+        "instanceProperties": copy.deepcopy(node.instance_properties),
+    }
+    new_inst = {
+        **(node.instance_properties or {}),
+        "uniqueFromDefinitionId": str(node.asset_definition_id),
+        "isUniqueCopy": True,
+    }
+    new_patch = {
+        "assetDefinitionId": str(unique_def.id),
+        "instanceProperties": new_inst,
+    }
+    _apply_node_patch(node, new_patch)
+    db.add(node)
+
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="node.transform",
+        target=OperationTarget(sceneId=scene.id, nodeId=node.id, representationId=node.representation_id),
+        payload={"multiNodePatch": [{"nodeId": str(node.id), "patch": new_patch}]},
+        inverse_payload={"multiNodePatch": [{"nodeId": str(node.id), "patch": old_patch}]},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.post(
+    "/scene/nodes/{node_id}/sync-instances",
+    response_model=SceneGraphResponse,
+    summary="Push geometry, scale, parametric config, and material overrides from one instance to all compatible sibling instances",
+)
+def sync_component_instances(
+    project_id: UUID,
+    node_id: UUID,
+    payload: SyncComponentInstancesRequest | None = Body(default=None),
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    src = db.scalar(
+        select(SceneNodeModel).where(SceneNodeModel.id == node_id, SceneNodeModel.scene_id == scene.id)
+    )
+    if src is None:
+        raise AppError("Scene node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+    if not src.asset_definition_id:
+        raise AppError("Node has no shared component definition.", code="NOT_A_COMPONENT", status_code=400)
+
+    siblings = list(
+        db.scalars(
+            select(SceneNodeModel).where(
+                SceneNodeModel.scene_id == scene.id,
+                SceneNodeModel.asset_definition_id == src.asset_definition_id,
+                SceneNodeModel.id != src.id,
+            )
+        ).all()
+    )
+    unlocked_siblings = [s for s in siblings if not s.locked]
+    if not unlocked_siblings:
+        return _build_scene_graph_response(db, project, scene)
+
+    src_rep = (
+        db.scalar(select(RepresentationModel).where(RepresentationModel.id == src.representation_id))
+        if src.representation_id
+        else None
+    )
+    src_bytes: bytes | None = None
+    if src_rep is not None:
+        src_asset = db.scalar(select(AssetModel).where(AssetModel.id == src_rep.asset_id))
+        if src_asset is not None:
+            try:
+                src_bytes = get_storage_adapter().get_bytes(src_asset.storage_key)
+            except FileNotFoundError:
+                src_bytes = None
+
+    src_scale = (src.transform or {}).get("scale") or {"x": 1.0, "y": 1.0, "z": 1.0}
+    forward_patches: list[dict[str, Any]] = []
+    inverse_patches: list[dict[str, Any]] = []
+
+    override_policy = payload.override_policy if payload else "preserve_instance_materials"
+
+    for sib in unlocked_siblings:
+        old_patch = {
+            "representationId": str(sib.representation_id) if sib.representation_id else None,
+            "parametricConfig": copy.deepcopy(sib.parametric_config),
+            "materialOverrides": copy.deepcopy(sib.material_overrides),
+            "instanceProperties": copy.deepcopy(sib.instance_properties),
+            "transform": copy.deepcopy(sib.transform),
+            "bounds": copy.deepcopy(sib.bounds),
+        }
+        new_rep_id = sib.representation_id
+        local_bounds = src_rep.bounds if src_rep else None
+        if src_rep is not None and src_bytes is not None:
+            _, rep_copy = _persist_new_glb_representation(
+                db=db,
+                project=project,
+                scene=scene,
+                source_rep=src_rep,
+                glb_bytes=src_bytes,
+                bounds=src_rep.bounds,
+                triangle_count=int(src_rep.element_count or 0),
+                label=f"sync_{sib.name[:24].replace(' ', '_')}",
+                op_tag="sync_instance",
+            )
+            rep_copy.node_id = sib.id
+            db.add(rep_copy)
+            new_rep_id = rep_copy.id
+
+        next_tr = copy.deepcopy(sib.transform or Transform3D().model_dump(mode="json"))
+        next_tr["scale"] = copy.deepcopy(src_scale)
+        next_bounds = (
+            compute_transformed_world_bounds(local_bounds, next_tr)
+            if local_bounds
+            else recompute_node_world_bounds(db, sib, next_tr, old_transform=sib.transform)
+        )
+        sib_has_custom_mat = bool((sib.instance_properties or {}).get("hasMaterialOverride"))
+        next_mat_ov = (
+            copy.deepcopy(src.material_overrides)
+            if (override_policy == "sync_all" or not sib_has_custom_mat)
+            else copy.deepcopy(sib.material_overrides)
+        )
+        next_inst_props = copy.deepcopy(sib.instance_properties or {})
+        if override_policy == "sync_all":
+            next_inst_props["hasMaterialOverride"] = False
+        new_patch = {
+            "representationId": str(new_rep_id) if new_rep_id else None,
+            "parametricConfig": copy.deepcopy(src.parametric_config),
+            "materialOverrides": next_mat_ov,
+            "instanceProperties": next_inst_props,
+            "transform": next_tr,
+            "bounds": next_bounds,
+        }
+        _apply_node_patch(sib, new_patch)
+        db.add(sib)
+        inverse_patches.append({"nodeId": str(sib.id), "patch": old_patch})
+        forward_patches.append({"nodeId": str(sib.id), "patch": new_patch})
+
+    # Also update personal AssetDefinition defaults when user owns the component definition
+    asset_def = db.scalar(select(AssetDefinitionModel).where(AssetDefinitionModel.id == src.asset_definition_id))
+    if asset_def is not None and asset_def.owner_id == auth.user.id:
+        if src.parametric_config:
+            asset_def.default_parameters = copy.deepcopy(src.parametric_config)
+        meta = copy.deepcopy(asset_def.metadata_json or {})
+        if src.material_overrides is not None:
+            meta["savedMaterialOverrides"] = copy.deepcopy(src.material_overrides)
+        asset_def.metadata_json = meta
+        db.add(asset_def)
+
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="node.transform",
+        target=OperationTarget(sceneId=scene.id, nodeId=src.id, representationId=src.representation_id),
+        payload={"multiNodePatch": forward_patches},
+        inverse_payload={"multiNodePatch": inverse_patches},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.post(
+    "/scene/components/replace-all",
+    response_model=SceneGraphResponse,
+    summary="Replace all unlocked instances of a shared component definition with another catalog or personal asset",
+)
+def replace_all_component_instances(
+    project_id: UUID,
+    payload: ReplaceAllComponentInstancesRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    targets = [
+        n
+        for n in db.scalars(
+            select(SceneNodeModel).where(
+                SceneNodeModel.scene_id == scene.id,
+                SceneNodeModel.asset_definition_id == payload.source_asset_definition_id,
+            )
+        ).all()
+        if not n.locked
+    ]
+    if not targets:
+        raise AppError("No unlocked component instances found to replace.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+
+    asset_def = db.scalar(
+        select(AssetDefinitionModel).where(AssetDefinitionModel.id == payload.target_library_asset_id)
+    )
+    if asset_def is None:
+        raise AppError("Replacement library asset not found.", code="LIBRARY_ASSET_NOT_FOUND", status_code=404)
+    if not asset_def.is_public and asset_def.owner_id != auth.user.id:
+        raise AppError("You do not have permission to access this asset.", code="FORBIDDEN", status_code=403)
+
+    glb_bytes, local_bounds, tri_count, params, effective_slug, _, _ = _resolve_asset_glb_and_meta(
+        db=db,
+        asset_def=asset_def,
+    )
+
+    forward_patches: list[dict[str, Any]] = []
+    inverse_patches: list[dict[str, Any]] = []
+    for idx, node in enumerate(targets):
+        _, rep = _persist_new_glb_representation(
+            db=db,
+            project=project,
+            scene=scene,
+            source_rep=None,
+            glb_bytes=glb_bytes,
+            bounds=local_bounds,
+            triangle_count=tri_count,
+            label=f"replace_all_{asset_def.slug.replace('.', '_')}_{idx + 1}",
+            op_tag="replace_all",
+        )
+        rep.node_id = node.id
+        db.add(rep)
+        cur_tr = copy.deepcopy(node.transform or Transform3D().model_dump(mode="json"))
+        new_bounds = compute_transformed_world_bounds(local_bounds, cur_tr)
+        next_meta = {
+            **(node.metadata_json or {}),
+            "librarySlug": effective_slug,
+            "categoryId": asset_def.category_id or asset_def.category,
+            "subcategoryId": asset_def.subcategory_id or asset_def.subcategory,
+            "assetType": asset_def.asset_type,
+            "evidenceType": "library_asset",
+            "format": "glb",
+        }
+        old_patch = {
+            "name": node.name,
+            "representationId": str(node.representation_id) if node.representation_id else None,
+            "assetDefinitionId": str(node.asset_definition_id) if node.asset_definition_id else None,
+            "assetVersion": node.asset_version,
+            "geometryType": node.geometry_type,
+            "parametricConfig": copy.deepcopy(node.parametric_config),
+            "materialOverrides": copy.deepcopy(node.material_overrides),
+            "bounds": copy.deepcopy(node.bounds),
+            "metadata": copy.deepcopy(node.metadata_json),
+        }
+        new_patch = {
+            "name": f"{asset_def.name} ({idx + 1})" if len(targets) > 1 else asset_def.name,
+            "representationId": str(rep.id),
+            "assetDefinitionId": str(asset_def.id),
+            "assetVersion": asset_def.version,
+            "geometryType": asset_def.geometry_type,
+            "parametricConfig": params,
+            "materialOverrides": copy.deepcopy(node.material_overrides) if payload.preserve_materials else None,
+            "bounds": new_bounds,
+            "metadata": next_meta,
+        }
+        _apply_node_patch(node, new_patch)
+        db.add(node)
+        inverse_patches.append({"nodeId": str(node.id), "patch": old_patch})
+        forward_patches.append({"nodeId": str(node.id), "patch": new_patch})
+
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="representation.attach",
+        target=OperationTarget(sceneId=scene.id, nodeId=None, representationId=None),
+        payload={"multiNodePatch": forward_patches},
+        inverse_payload={"multiNodePatch": inverse_patches},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+def _create_parametric_floorplan_node(
+    *,
+    db: Session,
+    project: ProjectModel,
+    scene: SceneModel,
+    slug: str,
+    name: str,
+    params: dict[str, Any],
+    translation: Vector3,
+    yaw_deg: float = 0.0,
+    parent_id: UUID | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+) -> SceneNodeModel:
+    from app.services.parametric_engine import (
+        build_parametric_geometry_glb,
+        validate_and_normalize_parameters,
+    )
+
+    normalized = validate_and_normalize_parameters(slug, params)
+    glb_bytes, gen_meta, final_params = build_parametric_geometry_glb(
+        slug, normalized, label=name
+    )
+    local_bounds = gen_meta.get("bounds") or {
+        "min": {"x": -0.5, "y": -0.5, "z": -0.5},
+        "max": {"x": 0.5, "y": 0.5, "z": 0.5},
+    }
+    tri_count = int(gen_meta.get("triangleCount") or 12)
+    asset_def = db.scalar(
+        select(AssetDefinitionModel).where(AssetDefinitionModel.slug == slug)
+    )
+    _, rep = _persist_new_glb_representation(
+        db=db,
+        project=project,
+        scene=scene,
+        source_rep=None,
+        glb_bytes=glb_bytes,
+        bounds=local_bounds,
+        triangle_count=tri_count,
+        label=f"plan_{slug.replace('.', '_')}",
+        op_tag="floorplan_create",
+    )
+
+    quat = _euler_deg_to_quat_xyzw(0.0, yaw_deg, 0.0)
+    tr = Transform3D(
+        translation=translation,
+        rotation=Quaternion(x=quat[0], y=quat[1], z=quat[2], w=quat[3]),
+        scale=Vector3(x=1.0, y=1.0, z=1.0),
+    ).model_dump(mode="json")
+
+    temp_node = SceneNodeModel(
+        scene_id=scene.id,
+        parent_id=parent_id,
+        name=name,
+        node_type="mesh",
+        transform=tr,
+        visible=True,
+        locked=False,
+        representation_id=rep.id,
+        asset_definition_id=asset_def.id if asset_def else None,
+        asset_version=asset_def.version if asset_def else 1,
+        geometry_type="parametric",
+        parametric_config=final_params,
+        bounds=local_bounds,
+        sort_order=20,
+        metadata_json={
+            "librarySlug": slug,
+            "categoryId": "architecture",
+            "assetType": "parametric",
+            "evidenceType": "library_asset",
+            "format": "glb",
+            "createdFrom": "floorplan_2d",
+            **(extra_metadata or {}),
+        },
+    )
+    temp_node.bounds = compute_transformed_world_bounds(local_bounds, tr)
+    db.add(temp_node)
+    db.flush()
+    rep.node_id = temp_node.id
+    db.add(rep)
+    return temp_node
+
+
+@router.post(
+    "/scene/floorplan/wall",
+    response_model=SceneGraphResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a parametric wall node between two 2D floor-plan endpoints (shared scene graph)",
+)
+def create_floorplan_wall(
+    project_id: UUID,
+    payload: CreateFloorplanWallRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    import math
+
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    dx = float(payload.bx) - float(payload.ax)
+    dz = float(payload.bz) - float(payload.az)
+    length = math.hypot(dx, dz)
+    if length < 0.3:
+        raise AppError("Wall length must be at least 0.30m.", code="INVALID_WALL_LENGTH", status_code=422)
+
+    scene = _get_active_scene(db, project)
+    slug = "arch.interior_wall" if payload.interior else "arch.wall"
+    yaw_deg = math.degrees(math.atan2(-dz, dx))
+    cx = (float(payload.ax) + float(payload.bx)) * 0.5
+    cz = (float(payload.az) + float(payload.bz)) * 0.5
+    wall_count = len(
+        [
+            n
+            for n in db.scalars(select(SceneNodeModel).where(SceneNodeModel.scene_id == scene.id)).all()
+            if isinstance(n.metadata_json, dict)
+            and n.metadata_json.get("librarySlug") in ("arch.wall", "arch.interior_wall")
+        ]
+    )
+    label = (payload.name or "").strip() or f"Wall {wall_count + 1}"
+    elev = round(float(payload.elevation), 4)
+    node = _create_parametric_floorplan_node(
+        db=db,
+        project=project,
+        scene=scene,
+        slug=slug,
+        name=label,
+        params={
+            "length": round(length, 4),
+            "height": round(float(payload.height), 4),
+            "thickness": round(float(payload.thickness), 4),
+            "material": payload.material or "painted_wall",
+            "openings": [],
+        },
+        translation=Vector3(
+            x=round(cx, 4),
+            y=round(elev + float(payload.height) * 0.5, 4),
+            z=round(cz, 4),
+        ),
+        yaw_deg=yaw_deg,
+        extra_metadata={"floorLevel": int(payload.floor_level), "elevation": elev},
+    )
+    snap = _snapshot_node(node)
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="node.create",
+        target=OperationTarget(sceneId=scene.id, nodeId=node.id, representationId=node.representation_id),
+        payload={"restoreNodeSnapshots": [snap]},
+        inverse_payload={"deleteNodeIds": [str(node.id)]},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.post(
+    "/scene/floorplan/wall/{node_id}/split",
+    response_model=SceneGraphResponse,
+    summary="Split a parametric wall into two connected walls while preserving openings cleanly",
+)
+def split_floorplan_wall(
+    project_id: UUID,
+    node_id: UUID,
+    payload: SplitFloorplanWallRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    import math
+
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    src = db.scalar(
+        select(SceneNodeModel).where(SceneNodeModel.id == node_id, SceneNodeModel.scene_id == scene.id)
+    )
+    if src is None:
+        raise AppError("Wall node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+    if src.locked:
+        raise AppError("Unlock wall before splitting.", code="NODE_LOCKED", status_code=409)
+
+    slug = _resolve_node_parametric_slug(db, src)
+    if slug not in ("arch.wall", "arch.interior_wall"):
+        raise AppError("Only parametric walls can be split.", code="NOT_A_WALL", status_code=400)
+
+    cfg = dict(src.parametric_config or {})
+    total_len = float(cfg.get("length", 3.0))
+    if total_len < 0.7:
+        raise AppError("Wall is too short to split.", code="INVALID_WALL_LENGTH", status_code=422)
+
+    t_split = float(payload.split_t)
+    len_a = round(total_len * t_split, 4)
+    len_b = round(total_len - len_a, 4)
+    if len_a < 0.3 or len_b < 0.3:
+        raise AppError("Split wall segments must each be at least 0.30m.", code="INVALID_WALL_LENGTH", status_code=422)
+
+    tr = src.transform or {}
+    pos = tr.get("translation") or {}
+    rot = tr.get("rotation") or {}
+    cx = float(pos.get("x", 0.0))
+    cy = float(pos.get("y", 1.4))
+    cz = float(pos.get("z", 0.0))
+    qy = float(rot.get("y", 0.0))
+    qw = float(rot.get("w", 1.0))
+    yaw_rad = 2.0 * math.atan2(qy, qw)
+    ux = math.cos(yaw_rad)
+    uz = -math.sin(yaw_rad)
+    ax, az = cx - ux * total_len * 0.5, cz - uz * total_len * 0.5
+    mx, mz = ax + ux * len_a, az + uz * len_a
+    bx, bz = cx + ux * total_len * 0.5, cz + uz * total_len * 0.5
+
+    wall_h = float(cfg.get("height", 2.8))
+    wall_t = float(cfg.get("thickness", 0.18))
+    wall_mat = str(cfg.get("material", "painted_wall"))
+    split_local_x = -total_len * 0.5 + len_a
+
+    ops_a: list[dict[str, Any]] = []
+    ops_b: list[dict[str, Any]] = []
+    for o in list(cfg.get("openings") or []):
+        ox = float(o.get("xOffset", 0.0))
+        ow = float(o.get("width", 1.0))
+        if ox + ow * 0.5 <= split_local_x - 0.04:
+            cloned = dict(o)
+            cloned["xOffset"] = round(ox + (total_len - len_a) * 0.5, 4)
+            ops_a.append(cloned)
+        elif ox - ow * 0.5 >= split_local_x + 0.04:
+            cloned = dict(o)
+            cloned["xOffset"] = round(ox - len_a * 0.5, 4)
+            ops_b.append(cloned)
+
+    old_snap = _snapshot_node(src)
+    meta = dict(src.metadata_json or {})
+    extra_meta = {
+        k: meta[k]
+        for k in ("floorLevel", "elevation")
+        if k in meta
+    }
+    yaw_deg = math.degrees(yaw_rad)
+    _delete_nodes_by_ids(db, scene.id, [src.id])
+
+    wall_a = _create_parametric_floorplan_node(
+        db=db,
+        project=project,
+        scene=scene,
+        slug=slug,
+        name=f"{src.name} A",
+        params={"length": len_a, "height": wall_h, "thickness": wall_t, "material": wall_mat, "openings": ops_a},
+        translation=Vector3(x=round((ax + mx) * 0.5, 4), y=cy, z=round((az + mz) * 0.5, 4)),
+        yaw_deg=yaw_deg,
+        extra_metadata=extra_meta,
+    )
+    wall_b = _create_parametric_floorplan_node(
+        db=db,
+        project=project,
+        scene=scene,
+        slug=slug,
+        name=f"{src.name} B",
+        params={"length": len_b, "height": wall_h, "thickness": wall_t, "material": wall_mat, "openings": ops_b},
+        translation=Vector3(x=round((mx + bx) * 0.5, 4), y=cy, z=round((mz + bz) * 0.5, 4)),
+        yaw_deg=yaw_deg,
+        extra_metadata=extra_meta,
+    )
+    new_snaps = [_snapshot_node(wall_a), _snapshot_node(wall_b)]
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="geometry.split",
+        target=OperationTarget(sceneId=scene.id, nodeId=wall_a.id, nodeIds=[wall_a.id, wall_b.id]),
+        payload={"deleteNodeIds": [str(src.id)], "restoreNodeSnapshots": new_snaps},
+        inverse_payload={"deleteNodeIds": [str(wall_a.id), str(wall_b.id)], "restoreNodeSnapshots": [old_snap]},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.post(
+    "/scene/floorplan/room",
+    response_model=SceneGraphResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a parametric rectangular or polygonal room (floor + ceiling + connected perimeter walls) atomically",
+)
+def create_floorplan_room(
+    project_id: UUID,
+    payload: CreateFloorplanRoomRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    import math
+    from app.services.parametric_engine import validate_polygon_boundary_2d
+
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    h = float(payload.wall_height)
+    t = float(payload.wall_thickness)
+    elev = round(float(payload.elevation), 4)
+    fl_level = int(payload.floor_level)
+    room_name = payload.name.strip()
+    floor_thick = 0.18
+    existing_nodes = list(
+        db.scalars(select(SceneNodeModel).where(SceneNodeModel.scene_id == scene.id)).all()
+    )
+
+    def _matching_wall_exists(wx: float, wz: float, span: float, yaw_deg: float) -> bool:
+        for en in existing_nodes:
+            if not isinstance(en.metadata_json, dict):
+                continue
+            if en.metadata_json.get("librarySlug") not in ("arch.wall", "arch.interior_wall"):
+                continue
+            epos = (en.transform or {}).get("translation") or {}
+            ecfg = en.parametric_config or {}
+            if abs(float(epos.get("y", 0.0)) - (elev + h * 0.5)) > 0.35:
+                continue
+            if math.hypot(float(epos.get("x", 0.0)) - wx, float(epos.get("z", 0.0)) - wz) < 0.25 and abs(float(ecfg.get("length", 0.0)) - span) < 0.25:
+                return True
+        return False
+
+    created: list[SceneNodeModel] = []
+    poly_pts_world: list[tuple[float, float]] | None = None
+    if payload.polygon_points:
+        poly_pts_world = validate_polygon_boundary_2d(payload.polygon_points)
+        n_pts = len(poly_pts_world)
+        cx = sum(p[0] for p in poly_pts_world) / n_pts
+        cz = sum(p[1] for p in poly_pts_world) / n_pts
+        local_poly = [[round(p[0] - cx, 4), round(p[1] - cz, 4)] for p in poly_pts_world]
+        xs = [p[0] for p in poly_pts_world]
+        zs = [p[1] for p in poly_pts_world]
+        w = max(0.5, round(max(xs) - min(xs), 4))
+        d = max(0.5, round(max(zs) - min(zs), 4))
+        det_sum = sum(
+            poly_pts_world[i][0] * poly_pts_world[(i + 1) % n_pts][1]
+            - poly_pts_world[(i + 1) % n_pts][0] * poly_pts_world[i][1]
+            for i in range(n_pts)
+        )
+        area_sqm = round(abs(det_sum) * 0.5, 2)
+        perimeter_m = round(
+            sum(
+                math.hypot(
+                    poly_pts_world[(i + 1) % n_pts][0] - poly_pts_world[i][0],
+                    poly_pts_world[(i + 1) % n_pts][1] - poly_pts_world[i][1],
+                )
+                for i in range(n_pts)
+            ),
+            2,
+        )
+        floor_params: dict[str, Any] = {
+            "length": w,
+            "width": d,
+            "thickness": floor_thick,
+            "elevation": elev,
+            "material": payload.floor_material or "wood",
+            "polygonPoints": local_poly,
+        }
+    else:
+        w = float(payload.width)
+        d = float(payload.depth)
+        cx = float(payload.center_x)
+        cz = float(payload.center_z)
+        area_sqm = round(w * d, 2)
+        perimeter_m = round(2.0 * (w + d), 2)
+        floor_params = {
+            "length": round(w, 4),
+            "width": round(d, 4),
+            "thickness": floor_thick,
+            "elevation": elev,
+            "material": payload.floor_material or "wood",
+        }
+
+    room_meta = {
+        "floorLevel": fl_level,
+        "elevation": elev,
+        "roomType": payload.room_type or "room",
+        "areaSqm": area_sqm,
+        "perimeterM": perimeter_m,
+    }
+    floor_node = _create_parametric_floorplan_node(
+        db=db,
+        project=project,
+        scene=scene,
+        slug="arch.floor",
+        name=f"{room_name} Floor",
+        params=floor_params,
+        translation=Vector3(x=round(cx, 4), y=round(elev - floor_thick * 0.5, 4), z=round(cz, 4)),
+        yaw_deg=0.0,
+        extra_metadata=room_meta,
+    )
+    created.append(floor_node)
+
+    if payload.include_ceiling:
+        ceil_params = dict(floor_params)
+        ceil_params["material"] = "plaster"
+        ceil_node = _create_parametric_floorplan_node(
+            db=db,
+            project=project,
+            scene=scene,
+            slug="arch.ceiling",
+            name=f"{room_name} Ceiling",
+            params=ceil_params,
+            translation=Vector3(x=round(cx, 4), y=round(elev + h + floor_thick * 0.5, 4), z=round(cz, 4)),
+            yaw_deg=0.0,
+            extra_metadata={"floorLevel": fl_level, "elevation": elev},
+        )
+        created.append(ceil_node)
+
+    wall_specs: list[tuple[str, float, float, float, float]] = []
+    if poly_pts_world is not None:
+        n_pts = len(poly_pts_world)
+        for idx in range(n_pts):
+            ax, az = poly_pts_world[idx]
+            bx, bz = poly_pts_world[(idx + 1) % n_pts]
+            dx, dz = bx - ax, bz - az
+            span = math.hypot(dx, dz)
+            if span < 0.3:
+                continue
+            yaw = math.degrees(math.atan2(-dz, dx))
+            wall_specs.append((f"Wall {idx + 1}", span, (ax + bx) * 0.5, (az + bz) * 0.5, yaw))
+    else:
+        wall_specs = [
+            ("North Wall", w, cx, cz - d * 0.5, 0.0),
+            ("South Wall", w, cx, cz + d * 0.5, 0.0),
+            ("West Wall", d, cx - w * 0.5, cz, 90.0),
+            ("East Wall", d, cx + w * 0.5, cz, 90.0),
+        ]
+
+    for suffix, span, wx, wz, yaw in wall_specs:
+        if _matching_wall_exists(wx, wz, span, yaw):
+            continue
+        wall = _create_parametric_floorplan_node(
+            db=db,
+            project=project,
+            scene=scene,
+            slug="arch.wall",
+            name=f"{room_name} {suffix}",
+            params={
+                "length": round(span, 4),
+                "height": round(h, 4),
+                "thickness": round(t, 4),
+                "material": payload.wall_material or "painted_wall",
+                "openings": [],
+            },
+            translation=Vector3(x=round(wx, 4), y=round(elev + h * 0.5, 4), z=round(wz, 4)),
+            yaw_deg=yaw,
+            extra_metadata={"floorLevel": fl_level, "elevation": elev},
+        )
+        created.append(wall)
+
+    snaps = [_snapshot_node(n) for n in created]
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="node.create",
+        target=OperationTarget(sceneId=scene.id, nodeId=None, representationId=None),
+        payload={"restoreNodeSnapshots": snaps},
+        inverse_payload={"deleteNodeIds": [str(n.id) for n in created]},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.post(
+    "/scene/boolean",
+    response_model=SceneGraphResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Execute real 3D mesh Boolean CSG (Union, Subtract, Intersect) via Open3D with atomic Undo/Redo",
+)
+def execute_boolean_csg(
+    project_id: UUID,
+    payload: BooleanCsgRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    import numpy as np
+    import open3d as o3d
+
+    from app.services.custom_asset_io import (
+        _compute_smooth_normals,
+        _encode_clean_glb,
+        _extract_merged_primitives_from_glb,
+    )
+
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+    if payload.primary_node_id == payload.secondary_node_id:
+        raise AppError("Select two distinct mesh objects for Boolean CSG.", code="INVALID_CSG_TARGET", status_code=400)
+
+    scene = _get_active_scene(db, project)
+    all_nodes = list(db.scalars(select(SceneNodeModel).where(SceneNodeModel.scene_id == scene.id)).all())
+    by_id = {n.id: n for n in all_nodes}
+    n_a = by_id.get(payload.primary_node_id)
+    n_b = by_id.get(payload.secondary_node_id)
+    if n_a is None or n_b is None:
+        raise AppError("Selected mesh objects not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+    if (n_a.locked or n_b.locked) and payload.delete_inputs:
+        raise AppError("Unlock selected objects before running destructive Boolean CSG.", code="NODE_LOCKED", status_code=409)
+    if not n_a.representation_id or not n_b.representation_id:
+        raise AppError("Both objects must have 3D mesh representations for Boolean CSG.", code="MISSING_REPRESENTATION", status_code=400)
+
+    rep_a = db.scalar(select(RepresentationModel).where(RepresentationModel.id == n_a.representation_id))
+    rep_b = db.scalar(select(RepresentationModel).where(RepresentationModel.id == n_b.representation_id))
+    if not rep_a or not rep_b or rep_a.format.lower() != "glb" or rep_b.format.lower() != "glb":
+        raise AppError("Boolean CSG requires GLB mesh representations.", code="UNSUPPORTED_CSG_FORMAT", status_code=422)
+
+    asset_a = db.scalar(select(AssetModel).where(AssetModel.id == rep_a.asset_id))
+    asset_b = db.scalar(select(AssetModel).where(AssetModel.id == rep_b.asset_id))
+    if not asset_a or not asset_b:
+        raise AppError("Backing mesh binary missing.", code="ASSET_NOT_FOUND", status_code=404)
+
+    storage = get_storage_adapter()
+    glb_a = storage.get_bytes(asset_a.storage_key)
+    glb_b = storage.get_bytes(asset_b.storage_key)
+    world_mats = _compute_world_matrix_map(all_nodes)
+
+    def _to_o3d_tensor_mesh(glb_bytes: bytes, world_mat: np.ndarray) -> o3d.t.geometry.TriangleMesh:
+        parts = _extract_merged_primitives_from_glb(glb_bytes)
+        all_v: list[np.ndarray] = []
+        all_t: list[np.ndarray] = []
+        offset = 0
+        for part in parts:
+            v = np.asarray(part["verts"], dtype=np.float64)
+            t = np.asarray(part["tris"], dtype=np.int32).reshape(-1, 3)
+            if len(v) == 0 or len(t) == 0:
+                continue
+            hom = np.hstack([v, np.ones((len(v), 1), dtype=np.float64)])
+            v_world = (world_mat @ hom.T).T[:, :3]
+            all_v.append(v_world)
+            all_t.append(t + offset)
+            offset += len(v_world)
+        if not all_v:
+            raise AppError("Mesh has no valid triangles for Boolean CSG.", code="EMPTY_MESH", status_code=422)
+        verts_cat = np.vstack(all_v).astype(np.float32)
+        tris_cat = np.vstack(all_t).astype(np.int32)
+        legacy = o3d.geometry.TriangleMesh(
+            vertices=o3d.utility.Vector3dVector(verts_cat.astype(np.float64)),
+            triangles=o3d.utility.Vector3iVector(tris_cat),
+        )
+        legacy.remove_duplicated_vertices()
+        legacy.remove_degenerate_triangles()
+        return o3d.t.geometry.TriangleMesh.from_legacy(legacy)
+
+    mesh_a = _to_o3d_tensor_mesh(glb_a, world_mats[n_a.id])
+    mesh_b = _to_o3d_tensor_mesh(glb_b, world_mats[n_b.id])
+
+    try:
+        if payload.operation == "union":
+            res_mesh = mesh_a.boolean_union(mesh_b)
+        elif payload.operation == "intersect":
+            res_mesh = mesh_a.boolean_intersection(mesh_b)
+        else:
+            res_mesh = mesh_a.boolean_difference(mesh_b)
+    except Exception as exc:
+        raise AppError(f"Boolean CSG failed: {exc}", code="BOOLEAN_CSG_ERROR", status_code=422) from exc
+
+    res_verts = np.asarray(res_mesh.vertex.positions.numpy(), dtype=np.float32)
+    res_tris = np.asarray(res_mesh.triangle.indices.numpy(), dtype=np.uint32).reshape(-1, 3)
+    if len(res_verts) < 3 or len(res_tris) < 1:
+        raise AppError("Boolean operation resulted in empty geometry.", code="BOOLEAN_EMPTY", status_code=422)
+
+    vmin_w = res_verts.min(axis=0)
+    vmax_w = res_verts.max(axis=0)
+    center_w = (vmin_w + vmax_w) * 0.5
+    local_verts = (res_verts - center_w).astype(np.float32)
+    local_norms = _compute_smooth_normals(local_verts, res_tris)
+
+    lmin = local_verts.min(axis=0)
+    lmax = local_verts.max(axis=0)
+    local_bounds = {
+        "min": {"x": float(lmin[0]), "y": float(lmin[1]), "z": float(lmin[2])},
+        "max": {"x": float(lmax[0]), "y": float(lmax[1]), "z": float(lmax[2])},
+    }
+    res_name = (payload.name or "").strip() or f"{n_a.name} ({payload.operation.upper()})"
+    out_glb = _encode_clean_glb(
+        [
+            {
+                "name": res_name,
+                "verts": local_verts,
+                "norms": local_norms,
+                "tris": res_tris,
+            }
+        ],
+        root_name=res_name,
+    )
+
+    _, out_rep = _persist_new_glb_representation(
+        db=db,
+        project=project,
+        scene=scene,
+        source_rep=None,
+        glb_bytes=out_glb,
+        bounds=local_bounds,
+        triangle_count=int(len(res_tris)),
+        label=f"csg_{payload.operation}",
+        op_tag=f"boolean_{payload.operation}",
+    )
+
+    out_tr = Transform3D(
+        translation=Vector3(
+            x=round(float(center_w[0]), 4),
+            y=round(float(center_w[1]), 4),
+            z=round(float(center_w[2]), 4),
+        ),
+        rotation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0),
+        scale=Vector3(x=1.0, y=1.0, z=1.0),
+    ).model_dump(mode="json")
+
+    world_bounds = {
+        "min": {"x": round(float(vmin_w[0]), 4), "y": round(float(vmin_w[1]), 4), "z": round(float(vmin_w[2]), 4)},
+        "max": {"x": round(float(vmax_w[0]), 4), "y": round(float(vmax_w[1]), 4), "z": round(float(vmax_w[2]), 4)},
+    }
+    out_node = SceneNodeModel(
+        scene_id=scene.id,
+        parent_id=n_a.parent_id,
+        name=res_name,
+        node_type="mesh",
+        transform=out_tr,
+        visible=True,
+        locked=False,
+        representation_id=out_rep.id,
+        geometry_type="csg_boolean",
+        bounds=world_bounds,
+        sort_order=n_a.sort_order,
+        metadata_json={
+            "csgOperation": payload.operation,
+            "sourceNodeIds": [str(n_a.id), str(n_b.id)],
+            "evidenceType": "csg_boolean",
+            "format": "glb",
+        },
+    )
+    db.add(out_node)
+    db.flush()
+    out_rep.node_id = out_node.id
+    db.add(out_rep)
+
+    deleted_snaps: list[dict[str, Any]] = []
+    deleted_ids: list[str] = []
+    if payload.delete_inputs:
+        deleted_snaps = [_snapshot_node(n_a), _snapshot_node(n_b)]
+        deleted_ids = [str(n_a.id), str(n_b.id)]
+        db.delete(n_a)
+        db.delete(n_b)
+        db.flush()
+
+    created_snap = _snapshot_node(out_node)
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="representation.attach",
+        target=OperationTarget(sceneId=scene.id, nodeId=out_node.id, representationId=out_rep.id),
+        payload={"createdNodeSnapshot": created_snap, "deleteNodeIds": deleted_ids},
+        inverse_payload={"deleteCreatedNodeId": str(out_node.id), "restoreNodeSnapshots": deleted_snaps},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.post(
+    "/scene/nodes/{node_id}/switch-variant",
+    response_model=SceneGraphResponse,
+    summary="Switch a component instance to one of its master component variants while preserving transform",
+)
+def switch_component_variant(
+    project_id: UUID,
+    node_id: UUID,
+    payload: SwitchVariantRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    node = db.scalar(
+        select(SceneNodeModel).where(SceneNodeModel.id == node_id, SceneNodeModel.scene_id == scene.id)
+    )
+    if node is None:
+        raise AppError("Scene node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+    if node.locked:
+        raise AppError("Unlock component instance before changing variant.", code="NODE_LOCKED", status_code=409)
+    if not node.asset_definition_id:
+        raise AppError("Node has no linked component definition.", code="NOT_A_COMPONENT", status_code=400)
+
+    asset_def = db.scalar(select(AssetDefinitionModel).where(AssetDefinitionModel.id == node.asset_definition_id))
+    if asset_def is None:
+        raise AppError("Master component definition not found.", code="LIBRARY_ASSET_NOT_FOUND", status_code=404)
+
+    matched_var: dict[str, Any] | None = None
+    for v in asset_def.variants or []:
+        if isinstance(v, dict) and str(v.get("id")) == payload.variant_id:
+            matched_var = copy.deepcopy(v)
+            break
+    if matched_var is None:
+        raise AppError(f"Variant '{payload.variant_id}' not found on component.", code="VARIANT_NOT_FOUND", status_code=404)
+
+    var_overrides = dict(matched_var.get("overrides") or {})
+    glb_bytes, local_bounds, tri_count, params, effective_slug, _, var_label = _resolve_asset_glb_and_meta(
+        db=db,
+        asset_def=asset_def,
+        variant_id=payload.variant_id,
+    )
+    # Apply explicit baseColorRgb/material from variant if present
+    new_mat_ov = copy.deepcopy(node.material_overrides)
+    has_custom_ov = bool((node.instance_properties or {}).get("hasMaterialOverride"))
+    if not (payload.preserve_custom_material and has_custom_ov):
+        if isinstance(var_overrides.get("materialOverrides"), dict):
+            new_mat_ov = copy.deepcopy(var_overrides["materialOverrides"])
+        elif isinstance(var_overrides.get("colorRgb"), list) and len(var_overrides["colorRgb"]) >= 3:
+            rgb = [float(c) for c in var_overrides["colorRgb"][:3]]
+            r_i, g_i, b_i = [max(0, min(255, int(round(c * 255)))) for c in rgb]
+            new_mat_ov = {
+                **(new_mat_ov or {}),
+                "materialName": var_label or payload.variant_id,
+                "baseColorRgb": rgb,
+                "baseColorHex": f"#{r_i:02x}{g_i:02x}{b_i:02x}",
+                "useTextures": False,
+            }
+
+    _, rep = _persist_new_glb_representation(
+        db=db,
+        project=project,
+        scene=scene,
+        source_rep=None,
+        glb_bytes=glb_bytes,
+        bounds=local_bounds,
+        triangle_count=tri_count,
+        label=f"var_{asset_def.slug.replace('.', '_')}_{payload.variant_id}",
+        op_tag="variant_switch",
+    )
+    rep.node_id = node.id
+    db.add(rep)
+
+    cur_tr = copy.deepcopy(node.transform or Transform3D().model_dump(mode="json"))
+    new_bounds = compute_transformed_world_bounds(local_bounds, cur_tr)
+    next_inst = {
+        **(node.instance_properties or {}),
+        "variantId": payload.variant_id,
+        "variantName": var_label or payload.variant_id,
+    }
+    old_patch = {
+        "representationId": str(node.representation_id) if node.representation_id else None,
+        "parametricConfig": copy.deepcopy(node.parametric_config),
+        "materialOverrides": copy.deepcopy(node.material_overrides),
+        "instanceProperties": copy.deepcopy(node.instance_properties),
+        "bounds": copy.deepcopy(node.bounds),
+    }
+    new_patch = {
+        "representationId": str(rep.id),
+        "parametricConfig": params,
+        "materialOverrides": new_mat_ov,
+        "instanceProperties": next_inst,
+        "bounds": new_bounds,
+    }
+    _apply_node_patch(node, new_patch)
+    db.add(node)
+
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="node.transform",
+        target=OperationTarget(sceneId=scene.id, nodeId=node.id, representationId=rep.id),
+        payload={"multiNodePatch": [{"nodeId": str(node.id), "patch": new_patch}]},
+        inverse_payload={"multiNodePatch": [{"nodeId": str(node.id), "patch": old_patch}]},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.post(
+    "/scene/nodes/{node_id}/reset-to-master",
+    response_model=SceneGraphResponse,
+    summary="Reset a component instance to its master definition geometry, parameters, and default materials while keeping transform",
+)
+def reset_component_instance_to_master(
+    project_id: UUID,
+    node_id: UUID,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    scene = _get_active_scene(db, project)
+    node = db.scalar(
+        select(SceneNodeModel).where(SceneNodeModel.id == node_id, SceneNodeModel.scene_id == scene.id)
+    )
+    if node is None:
+        raise AppError("Scene node not found.", code="SCENE_NODE_NOT_FOUND", status_code=404)
+    if node.locked:
+        raise AppError("Unlock component instance before resetting.", code="NODE_LOCKED", status_code=409)
+    if not node.asset_definition_id:
+        raise AppError("Node is not linked to a master component.", code="NOT_A_COMPONENT", status_code=400)
+
+    asset_def = db.scalar(select(AssetDefinitionModel).where(AssetDefinitionModel.id == node.asset_definition_id))
+    if asset_def is None:
+        raise AppError("Master component definition unavailable.", code="LIBRARY_ASSET_NOT_FOUND", status_code=404)
+
+    glb_bytes, local_bounds, tri_count, params, _, _, _ = _resolve_asset_glb_and_meta(db=db, asset_def=asset_def)
+    _, rep = _persist_new_glb_representation(
+        db=db,
+        project=project,
+        scene=scene,
+        source_rep=None,
+        glb_bytes=glb_bytes,
+        bounds=local_bounds,
+        triangle_count=tri_count,
+        label=f"reset_{asset_def.slug.replace('.', '_')}",
+        op_tag="reset_to_master",
+    )
+    rep.node_id = node.id
+    db.add(rep)
+
+    cur_tr = copy.deepcopy(node.transform or Transform3D().model_dump(mode="json"))
+    cur_tr["scale"] = {"x": 1.0, "y": 1.0, "z": 1.0}
+    new_bounds = compute_transformed_world_bounds(local_bounds, cur_tr)
+    saved_def_mat = copy.deepcopy(
+        (asset_def.metadata_json or {}).get("savedMaterialOverrides")
+        or (asset_def.default_material if (asset_def.default_material or {}).get("baseColorHex") or (asset_def.default_material or {}).get("materialId") else None)
+    )
+    next_inst = {
+        **(node.instance_properties or {}),
+        "hasMaterialOverride": False,
+        "componentVersion": asset_def.version,
+    }
+    next_inst.pop("variantId", None)
+    next_inst.pop("variantName", None)
+
+    old_patch = {
+        "representationId": str(node.representation_id) if node.representation_id else None,
+        "assetVersion": node.asset_version,
+        "parametricConfig": copy.deepcopy(node.parametric_config),
+        "materialOverrides": copy.deepcopy(node.material_overrides),
+        "instanceProperties": copy.deepcopy(node.instance_properties),
+        "transform": copy.deepcopy(node.transform),
+        "bounds": copy.deepcopy(node.bounds),
+    }
+    new_patch = {
+        "representationId": str(rep.id),
+        "assetVersion": asset_def.version,
+        "parametricConfig": params,
+        "materialOverrides": saved_def_mat,
+        "instanceProperties": next_inst,
+        "transform": cur_tr,
+        "bounds": new_bounds,
+    }
+    _apply_node_patch(node, new_patch)
+    db.add(node)
+
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="node.transform",
+        target=OperationTarget(sceneId=scene.id, nodeId=node.id, representationId=rep.id),
+        payload={"multiNodePatch": [{"nodeId": str(node.id), "patch": new_patch}]},
+        inverse_payload={"multiNodePatch": [{"nodeId": str(node.id), "patch": old_patch}]},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+
+
+@router.get(
+    "/components/{asset_def_id}",
+    response_model=ComponentMasterDetailResponse,
+    summary="Inspect a reusable master component definition, child parts, variants, and provenance",
+)
+def get_master_component_detail(
+    project_id: UUID,
+    asset_def_id: UUID,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ComponentMasterDetailResponse:
+    _get_authorized_project(db=db, project_id=project_id, user_id=current_user.id)
+    ad = db.scalar(select(AssetDefinitionModel).where(AssetDefinitionModel.id == asset_def_id))
+    if ad is None or not ad.is_active:
+        raise AppError("Component definition not found.", code="COMPONENT_NOT_FOUND", status_code=404)
+    if not ad.is_public and ad.owner_id != current_user.id:
+        raise AppError("Access denied to private component.", code="FORBIDDEN", status_code=403)
+
+    meta = ad.metadata_json or {}
+    return ComponentMasterDetailResponse(
+        id=ad.id,
+        slug=ad.slug,
+        name=ad.name,
+        description=ad.description or "",
+        categoryId=ad.category_id or ad.category,
+        geometryType=ad.geometry_type,
+        sourceKind=ad.source_kind,
+        sourceType=ad.source_type or "user_saved",
+        version=int(ad.version or 1),
+        isOwner=bool(ad.owner_id == current_user.id),
+        isPublic=bool(ad.is_public),
+        licenseId=ad.license_id or "Private-User-Asset",
+        provenance=dict(meta.get("provenance") or {"creatorName": (ad.license_info or {}).get("creatorName", "STARK")}),
+        defaultDimensions={k: float(v) for k, v in (ad.default_dimensions or {}).items()},
+        parameterSchema=list(ad.parameter_schema or []),
+        defaultParameters=dict(ad.default_parameters or {}),
+        defaultMaterial=dict(ad.default_material or {}),
+        materialSlots=list(ad.material_slots or []),
+        variants=[
+            ComponentVariantSpec(id=str(v.get("id")), name=str(v.get("name")), overrides=dict(v.get("overrides") or {}))
+            for v in (ad.variants or [])
+            if isinstance(v, dict) and v.get("id")
+        ],
+        componentParts=list(meta.get("componentParts") or []),
+        thumbnailUrl=f"/api/v1/library/assets/{ad.id}/thumbnail",
+        createdAt=ad.created_at.isoformat(),
+        updatedAt=ad.updated_at.isoformat(),
+    )
+
+
+@router.post(
+    "/components/{asset_def_id}/update-master",
+    response_model=SceneGraphResponse,
+    summary="Edit master component definition, regenerate geometry, and safely propagate to linked instances preserving custom instance materials",
+)
+def update_master_component(
+    project_id: UUID,
+    asset_def_id: UUID,
+    payload: UpdateMasterComponentRequest,
+    auth: AuthenticatedContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> SceneGraphResponse:
+    from app.services.library_catalog import render_glb_isometric_svg
+    from app.services.mesh_texturing import export_scene_hierarchy_to_glb
+    from app.services.parametric_engine import (
+        PARAMETRIC_DEFINITIONS,
+        build_parametric_geometry_glb,
+        validate_and_normalize_parameters,
+    )
+
+    project, membership = _get_authorized_project(db=db, project_id=project_id, user_id=auth.user.id)
+    if membership.role not in ("owner", "editor"):
+        raise AppError("Permission denied.", code="FORBIDDEN", status_code=403)
+
+    ad = db.scalar(select(AssetDefinitionModel).where(AssetDefinitionModel.id == asset_def_id))
+    if ad is None or not ad.is_active:
+        raise AppError("Component definition not found.", code="COMPONENT_NOT_FOUND", status_code=404)
+    if ad.owner_id != auth.user.id:
+        raise AppError("Only the component owner can modify the master definition directly. Use Make Unique first.", code="FORBIDDEN", status_code=403)
+
+    old_ad_snap = {
+        "id": str(ad.id),
+        "name": ad.name,
+        "description": ad.description,
+        "version": int(ad.version or 1),
+        "defaultParameters": copy.deepcopy(ad.default_parameters),
+        "defaultMaterial": copy.deepcopy(ad.default_material),
+        "variants": copy.deepcopy(ad.variants),
+        "modelStorageKey": ad.model_storage_key,
+        "polygonCount": int(ad.polygon_count or 0),
+        "defaultDimensions": copy.deepcopy(ad.default_dimensions),
+        "metadata": copy.deepcopy(ad.metadata_json),
+    }
+
+    meta = copy.deepcopy(ad.metadata_json or {})
+    effective_slug = str(meta.get("sourceSlug") or ad.slug)
+    storage = get_storage_adapter()
+
+    if payload.name is not None:
+        ad.name = payload.name.strip()
+    if payload.description is not None:
+        ad.description = payload.description.strip()
+    if payload.default_parameters is not None:
+        merged_p = {**(ad.default_parameters or {}), **payload.default_parameters}
+        if effective_slug in PARAMETRIC_DEFINITIONS:
+            merged_p = validate_and_normalize_parameters(effective_slug, merged_p)
+        ad.default_parameters = merged_p
+    if payload.default_material is not None:
+        ad.default_material = copy.deepcopy(payload.default_material)
+        meta["savedMaterialOverrides"] = copy.deepcopy(payload.default_material)
+    if payload.variants is not None:
+        ad.variants = [v.model_dump(mode="json") for v in payload.variants]
+
+    parts_list = copy.deepcopy(meta.get("componentParts") or [])
+    if payload.component_parts is not None:
+        parts_list = copy.deepcopy(payload.component_parts)
+    if payload.remove_part_id:
+        parts_list = [p for p in parts_list if str(p.get("id")) != payload.remove_part_id]
+
+    added_part_bytes: dict[str, bytes] = {}
+    if payload.add_primitive_part and isinstance(payload.add_primitive_part, dict):
+        part_slug = str(payload.add_primitive_part.get("slug") or "shape.cube")
+        if part_slug not in PARAMETRIC_DEFINITIONS:
+            part_slug = "shape.cube"
+        part_id = str(payload.add_primitive_part.get("id") or f"part_{uuid.uuid4().hex[:8]}")
+        part_name = str(payload.add_primitive_part.get("name") or "Added Part")
+        part_pos = payload.add_primitive_part.get("position") or {"x": 0.0, "y": 0.5, "z": 0.0}
+        part_params = validate_and_normalize_parameters(
+            part_slug,
+            payload.add_primitive_part.get("params") or {"width": 0.4, "height": 0.4, "depth": 0.4},
+        )
+        p_glb, _, _ = build_parametric_geometry_glb(part_slug, part_params, label=part_name)
+        added_part_bytes[part_id] = p_glb
+        parts_list.append(
+            {
+                "id": part_id,
+                "parentId": None,
+                "name": part_name,
+                "visible": True,
+                "librarySlug": part_slug,
+                "transform": {
+                    "translation": {
+                        "x": float(part_pos.get("x", 0.0)),
+                        "y": float(part_pos.get("y", 0.5)),
+                        "z": float(part_pos.get("z", 0.0)),
+                    },
+                    "rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
+                    "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+                },
+                "materialOverrides": payload.add_primitive_part.get("materialOverrides"),
+            }
+        )
+
+    meta["componentParts"] = parts_list
+    meta["partCount"] = len(parts_list)
+
+    # Rebuild master GLB cleanly when parametric or child assembly changed
+    new_glb_bytes: bytes | None = None
+    local_bounds = meta.get("bounds") or {"min": {"x": -0.5, "y": -0.5, "z": -0.5}, "max": {"x": 0.5, "y": 0.5, "z": 0.5}}
+    tri_count = int(ad.polygon_count or 12)
+
+    if effective_slug in PARAMETRIC_DEFINITIONS and not added_part_bytes and not payload.remove_part_id and not (len(parts_list) > 1):
+        new_glb_bytes, gen_meta, _ = build_parametric_geometry_glb(effective_slug, ad.default_parameters or {}, label=ad.name)
+        local_bounds = gen_meta.get("bounds") or local_bounds
+        tri_count = int(gen_meta.get("triangleCount") or tri_count)
+    elif added_part_bytes or payload.remove_part_id or payload.component_parts is not None or (ad.default_material and ad.model_storage_key):
+        base_items: list[dict[str, Any]] = []
+        if ad.model_storage_key:
+            try:
+                existing_glb = storage.get_bytes(ad.model_storage_key)
+                if not payload.remove_part_id:
+                    base_items.append(
+                        {
+                            "id": "master_base",
+                            "parentId": None,
+                            "name": ad.name,
+                            "transform": {"translation": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0, "w": 1}, "scale": {"x": 1, "y": 1, "z": 1}},
+                            "materialOverrides": ad.default_material or None,
+                            "glbBytes": existing_glb,
+                        }
+                    )
+            except FileNotFoundError:
+                pass
+        for pid_str, p_bytes in added_part_bytes.items():
+            matched_part = next((p for p in parts_list if str(p.get("id")) == pid_str), None)
+            if matched_part and matched_part.get("visible", True):
+                base_items.append(
+                    {
+                        "id": pid_str,
+                        "parentId": None,
+                        "name": str(matched_part.get("name") or "Part"),
+                        "transform": matched_part.get("transform") or {"translation": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0, "w": 1}, "scale": {"x": 1, "y": 1, "z": 1}},
+                        "materialOverrides": matched_part.get("materialOverrides") or ad.default_material or None,
+                        "glbBytes": p_bytes,
+                    }
+                )
+        if base_items:
+            new_glb_bytes = export_scene_hierarchy_to_glb(base_items)
+
+    if new_glb_bytes is None and ad.model_storage_key:
+        new_glb_bytes = storage.get_bytes(ad.model_storage_key)
+    if new_glb_bytes is None:
+        new_glb_bytes, gen_meta, _, _, _, _, _ = _resolve_asset_glb_and_meta(db=db, asset_def=ad)
+        local_bounds = gen_meta
+
+    next_ver = int(ad.version or 1) + 1
+    ad.version = next_ver
+    new_model_key = f"users/{auth.user.id}/personal_assets/{ad.id}/v{next_ver}.glb"
+    storage.put_bytes(new_model_key, new_glb_bytes)
+    ad.model_storage_key = new_model_key
+    ad.polygon_count = tri_count
+    meta["bounds"] = local_bounds
+    ad.metadata_json = meta
+    if local_bounds:
+        mn, mx = local_bounds["min"], local_bounds["max"]
+        ad.default_dimensions = {
+            "width": round(max(0.1, float(mx["x"]) - float(mn["x"])), 4),
+            "height": round(max(0.1, float(mx["y"]) - float(mn["y"])), 4),
+            "depth": round(max(0.1, float(mx["z"]) - float(mn["z"])), 4),
+        }
+    svg_thumb = render_glb_isometric_svg(new_glb_bytes, title=ad.name)
+    if ad.thumbnail_storage_key:
+        storage.put_bytes(ad.thumbnail_storage_key, svg_thumb if isinstance(svg_thumb, bytes) else svg_thumb.encode("utf-8"))
+    ad.updated_at = datetime.now(timezone.utc)
+    db.add(ad)
+    db.flush()
+
+    new_ad_snap = {
+        "id": str(ad.id),
+        "name": ad.name,
+        "description": ad.description,
+        "version": int(ad.version),
+        "defaultParameters": copy.deepcopy(ad.default_parameters),
+        "defaultMaterial": copy.deepcopy(ad.default_material),
+        "variants": copy.deepcopy(ad.variants),
+        "modelStorageKey": ad.model_storage_key,
+        "polygonCount": int(ad.polygon_count),
+        "defaultDimensions": copy.deepcopy(ad.default_dimensions),
+        "metadata": copy.deepcopy(ad.metadata_json),
+    }
+
+    scene = _get_active_scene(db, project)
+    forward_patches: list[dict[str, Any]] = []
+    inverse_patches: list[dict[str, Any]] = []
+
+    if payload.propagate_to_scene:
+        linked = list(
+            db.scalars(
+                select(SceneNodeModel).where(
+                    SceneNodeModel.scene_id == scene.id,
+                    SceneNodeModel.asset_definition_id == ad.id,
+                )
+            ).all()
+        )
+        master_mat = copy.deepcopy(ad.default_material) if ad.default_material else None
+        for idx, inst in enumerate(linked):
+            if inst.locked:
+                continue
+            old_patch = {
+                "representationId": str(inst.representation_id) if inst.representation_id else None,
+                "assetVersion": inst.asset_version,
+                "parametricConfig": copy.deepcopy(inst.parametric_config),
+                "materialOverrides": copy.deepcopy(inst.material_overrides),
+                "instanceProperties": copy.deepcopy(inst.instance_properties),
+                "bounds": copy.deepcopy(inst.bounds),
+            }
+            _, inst_rep = _persist_new_glb_representation(
+                db=db,
+                project=project,
+                scene=scene,
+                source_rep=None,
+                glb_bytes=new_glb_bytes,
+                bounds=local_bounds,
+                triangle_count=tri_count,
+                label=f"master_v{next_ver}_{idx + 1}",
+                op_tag="master_component_update",
+            )
+            inst_rep.node_id = inst.id
+            db.add(inst_rep)
+
+            cur_tr = copy.deepcopy(inst.transform or Transform3D().model_dump(mode="json"))
+            new_bounds = compute_transformed_world_bounds(local_bounds, cur_tr)
+            has_mat_ov = bool((inst.instance_properties or {}).get("hasMaterialOverride"))
+            next_ov = (
+                master_mat
+                if (payload.override_policy == "sync_all" or not has_mat_ov)
+                else copy.deepcopy(inst.material_overrides)
+            )
+            next_inst_props = {
+                **(inst.instance_properties or {}),
+                "componentName": ad.name,
+                "componentVersion": next_ver,
+            }
+            if payload.override_policy == "sync_all":
+                next_inst_props["hasMaterialOverride"] = False
+            new_patch = {
+                "representationId": str(inst_rep.id),
+                "assetVersion": next_ver,
+                "parametricConfig": copy.deepcopy(ad.default_parameters),
+                "materialOverrides": next_ov,
+                "instanceProperties": next_inst_props,
+                "bounds": new_bounds,
+            }
+            _apply_node_patch(inst, new_patch)
+            db.add(inst)
+            inverse_patches.append({"nodeId": str(inst.id), "patch": old_patch})
+            forward_patches.append({"nodeId": str(inst.id), "patch": new_patch})
+
+    _record_operation(
+        db=db,
+        project=project,
+        scene=scene,
+        user_id=auth.user.id,
+        op_type="node.transform",
+        target=OperationTarget(sceneId=scene.id, nodeId=None, representationId=None),
+        payload={"multiNodePatch": forward_patches, "assetDefPatch": new_ad_snap},
+        inverse_payload={"multiNodePatch": inverse_patches, "assetDefPatch": old_ad_snap},
+    )
+    db.commit()
+    return _build_scene_graph_response(db, project, scene)
+

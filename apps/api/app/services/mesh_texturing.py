@@ -825,6 +825,17 @@ def export_scene_hierarchy_to_glb(
                 return
             pbr_block = mt_dict.setdefault("pbrMetallicRoughness", {})
             rgb = ov.get("baseColorRgb")
+            if not (isinstance(rgb, (list, tuple)) and len(rgb) >= 3) and isinstance(ov.get("baseColorHex"), str):
+                hx_c = str(ov["baseColorHex"]).lstrip("#")
+                if len(hx_c) == 6:
+                    try:
+                        rgb = [
+                            round(int(hx_c[0:2], 16) / 255.0, 4),
+                            round(int(hx_c[2:4], 16) / 255.0, 4),
+                            round(int(hx_c[4:6], 16) / 255.0, 4),
+                        ]
+                    except ValueError:
+                        rgb = None
             if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
                 opacity_val = float(ov.get("opacity", 1.0))
                 pbr_block["baseColorFactor"] = [
@@ -844,6 +855,8 @@ def export_scene_hierarchy_to_glb(
                 pbr_block["baseColorFactor"] = bcf
                 if opacity_val < 0.99:
                     mt_dict["alphaMode"] = "BLEND"
+            if "doubleSided" in ov and ov["doubleSided"] is not None:
+                mt_dict["doubleSided"] = bool(ov["doubleSided"])
             if "roughness" in ov and ov["roughness"] is not None:
                 pbr_block["roughnessFactor"] = max(0.0, min(1.0, float(ov["roughness"])))
             if "metallic" in ov and ov["metallic"] is not None:

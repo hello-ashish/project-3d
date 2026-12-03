@@ -91,13 +91,18 @@ export function shouldHandleWorkspaceShortcut(
 }
 
 export type ResolvedWorkspaceShortcutAction =
-  | { type: "set_tool"; tool: "select" | "move" | "rotate" | "scale" }
+  | { type: "set_tool"; tool: "select" | "move" | "rotate" | "scale" | "push_pull" }
   | { type: "toggle_snap" }
   | { type: "focus_selected" }
   | { type: "delete_selected" }
   | { type: "duplicate_selected" }
   | { type: "copy_selected" }
+  | { type: "cut_selected" }
   | { type: "paste_clipboard" }
+  | { type: "group_selected" }
+  | { type: "ungroup_selected" }
+  | { type: "select_all" }
+  | { type: "reset_transform" }
   | { type: "undo" }
   | { type: "redo" }
   | { type: "escape" }
@@ -135,8 +140,23 @@ export function resolveWorkspaceShortcutAction(
   if (mod && lower === "c") {
     return { type: "copy_selected" };
   }
+  if (mod && lower === "x") {
+    return { type: "cut_selected" };
+  }
   if (mod && lower === "v") {
     return { type: "paste_clipboard" };
+  }
+  if (mod && lower === "g" && event.shiftKey) {
+    return { type: "ungroup_selected" };
+  }
+  if (mod && lower === "g" && !event.shiftKey) {
+    return { type: "group_selected" };
+  }
+  if (mod && lower === "a") {
+    return { type: "select_all" };
+  }
+  if (!mod && event.altKey && lower === "r") {
+    return { type: "reset_transform" };
   }
 
   if (mod || event.altKey) {
@@ -154,6 +174,9 @@ export function resolveWorkspaceShortcutAction(
   }
   if (lower === "r") {
     return { type: "set_tool", tool: "scale" };
+  }
+  if (lower === "p") {
+    return { type: "set_tool", tool: "push_pull" };
   }
   if (lower === "g") {
     return { type: "toggle_snap" };

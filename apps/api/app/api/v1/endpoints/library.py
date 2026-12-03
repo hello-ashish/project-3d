@@ -143,6 +143,8 @@ def _query_library_assets(
     category: str | None = None,
     subcategory: str | None = None,
     asset_type: str | None = None,
+    license_filter: str | None = None,
+    format_filter: str | None = None,
     quick_filter: str = "all",
     project_id: UUID | None = None,
     sort: str = "popular",
@@ -152,26 +154,46 @@ def _query_library_assets(
     ensure_library_seeded(db)
     fav_ids, usage_map = _load_user_favs_and_recents(db, user_id, project_id)
 
-    all_rows = list(
-        db.scalars(
-            select(AssetDefinitionModel).where(
-                AssetDefinitionModel.is_active.is_(True),
-                AssetDefinitionModel.is_public.is_(True),
-            )
-        ).all()
-    )
+    filter_norm = (quick_filter or "all").strip().lower()
+    if filter_norm == "user_uploads":
+        all_rows = list(
+            db.scalars(
+                select(AssetDefinitionModel).where(
+                    AssetDefinitionModel.is_active.is_(True),
+                    AssetDefinitionModel.source_kind == "user",
+                    AssetDefinitionModel.owner_id == user_id,
+                )
+            ).all()
+        )
+    else:
+        all_rows = list(
+            db.scalars(
+                select(AssetDefinitionModel).where(
+                    AssetDefinitionModel.is_active.is_(True),
+                    (AssetDefinitionModel.is_public.is_(True))
+                    | (
+                        (AssetDefinitionModel.source_kind == "user")
+                        & (AssetDefinitionModel.owner_id == user_id)
+                    ),
+                )
+            ).all()
+        )
 
     q_norm = (q or "").strip().lower()
     cat_norm = (category or "").strip().lower()
     sub_norm = (subcategory or "").strip().lower()
     type_norm = (asset_type or "").strip().lower()
-    filter_norm = (quick_filter or "all").strip().lower()
+    lic_norm = (license_filter or "").strip().lower()
+    fmt_norm = (format_filter or "").strip().lower()
 
     filtered: list[AssetDefinitionModel] = []
     for item in all_rows:
         item_cat = (item.category_id or item.category or "").lower()
         item_sub = (item.subcategory_id or item.subcategory or "").lower()
         item_type = (item.asset_type or item.source_kind or "").lower()
+        meta = item.metadata_json or {}
+        lic_info = item.license_info or {}
+        item_fmt = str(meta.get("sourceFormat") or "glb").lower()
 
         if cat_norm and cat_norm != "all" and item_cat != cat_norm:
             continue
@@ -179,18 +201,37 @@ def _query_library_assets(
             continue
         if type_norm and type_norm != "all" and item_type != type_norm:
             continue
+        if lic_norm and lic_norm != "all":
+            if lic_norm == "free" and not bool(lic_info.get("commercialAllowed", True)):
+                continue
+            elif lic_norm == "user_owned" and item.owner_id != user_id:
+                continue
+            elif lic_norm not in ("free", "user_owned") and (item.license_id or "").lower() != lic_norm:
+                continue
+        if fmt_norm and fmt_norm != "all":
+            # Built-in assets export & stream as GLB; imported assets also record their original sourceFormat
+            supported_fmts = {"glb", item_fmt}
+            if fmt_norm not in supported_fmts:
+                continue
         if filter_norm == "favorites" and item.id not in fav_ids:
             continue
         if filter_norm == "recent" and item.id not in usage_map:
             continue
         if q_norm:
+            mat_terms = " ".join(
+                f"{k} {v}".lower() for k, v in (item.default_material or {}).items()
+            )
             haystack = " ".join(
                 [
                     item.name.lower(),
-                    item.description.lower(),
+                    (item.description or "").lower(),
                     item.slug.lower(),
                     item_cat,
                     item_sub,
+                    mat_terms,
+                    (item.source_type or "").lower(),
+                    (item.license_id or "").lower(),
+                    str(lic_info.get("attribution") or "").lower(),
                     " ".join(t.lower() for t in (item.tags or [])),
                 ]
             )
@@ -204,9 +245,29 @@ def _query_library_assets(
         filtered.sort(key=lambda r: r.name.lower(), reverse=True)
     elif sort == "newest" or filter_norm == "new":
         filtered.sort(key=lambda r: r.created_at, reverse=True)
-    elif filter_norm == "recent":
+    elif sort == "recently_used" or filter_norm == "recent":
         filtered.sort(
-            key=lambda r: usage_map[r.id].last_used_at if r.id in usage_map else r.created_at,
+            key=lambda r: (
+                1 if r.id in usage_map else 0,
+                usage_map[r.id].last_used_at if r.id in usage_map else r.created_at,
+            ),
+            reverse=True,
+        )
+    elif sort == "most_used":
+        filtered.sort(
+            key=lambda r: (
+                int(usage_map[r.id].use_count) if r.id in usage_map else 0,
+                int(r.popularity_score or 0),
+                r.name.lower(),
+            ),
+            reverse=True,
+        )
+    elif sort == "favorites":
+        filtered.sort(
+            key=lambda r: (
+                1 if r.id in fav_ids else 0,
+                int(r.popularity_score or 0),
+            ),
             reverse=True,
         )
     else:
@@ -294,6 +355,8 @@ def list_library_assets(
     category: str | None = None,
     subcategory: str | None = None,
     asset_type: str | None = None,
+    license_filter: str | None = Query(default=None, alias="license"),
+    format_filter: str | None = Query(default=None, alias="format"),
     q: str | None = None,
     filter: str = Query(default="all", alias="filter"),
     project_id: UUID | None = None,
@@ -310,6 +373,8 @@ def list_library_assets(
         category=category,
         subcategory=subcategory,
         asset_type=asset_type,
+        license_filter=license_filter,
+        format_filter=format_filter,
         quick_filter=filter,
         project_id=project_id,
         sort=sort,
@@ -328,6 +393,8 @@ def search_library_assets(
     category: str | None = None,
     subcategory: str | None = None,
     asset_type: str | None = None,
+    license_filter: str | None = Query(default=None, alias="license"),
+    format_filter: str | None = Query(default=None, alias="format"),
     filter: str = Query(default="all", alias="filter"),
     project_id: UUID | None = None,
     sort: str = "popular",
@@ -343,6 +410,8 @@ def search_library_assets(
         category=category,
         subcategory=subcategory,
         asset_type=asset_type,
+        license_filter=license_filter,
+        format_filter=format_filter,
         quick_filter=filter,
         project_id=project_id,
         sort=sort,
@@ -411,10 +480,11 @@ def get_library_asset_thumbnail(
             glb_bytes, _ = build_library_asset_glb(meta_slug, model.default_parameters)
         svg_bytes = render_glb_isometric_svg(glb_bytes, title=model.name)
 
+    cache_control = "public, max-age=3600" if model.is_public else "private, max-age=3600"
     return Response(
         content=svg_bytes,
         media_type="image/svg+xml",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": cache_control},
     )
 
 
@@ -473,10 +543,11 @@ def get_library_asset_model(
 
             glb_bytes = build_lod_variants_glb(glb_bytes)[lod]
 
+    cache_control = "public, max-age=3600" if model.is_public else "private, max-age=3600"
     return Response(
         content=glb_bytes,
         media_type="model/gltf-binary",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": cache_control},
     )
 
 

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 
-import { getMaterialMapUrl } from "@/lib/api";
+import { getMaterialMapUrl, resolveApiUrl } from "@/lib/api";
 
 export type PbrMapKind = "albedo" | "normal" | "roughness" | "ao";
 
@@ -16,10 +16,17 @@ const MAX_CACHED_BASE_TEXTURES = 80;
 const baseTextureCache = new Map<string, Promise<THREE.Texture | null>>();
 
 function loadAuthenticatedTexture(
-  materialId: string,
-  mapType: PbrMapKind
+  materialId: string | null | undefined,
+  mapType: PbrMapKind,
+  customUrl?: string | null
 ): Promise<THREE.Texture | null> {
-  const key = `${materialId}:${mapType}`;
+  const resolvedCustomUrl = customUrl ? resolveApiUrl(customUrl) : null;
+  if (!resolvedCustomUrl && !materialId) {
+    return Promise.resolve(null);
+  }
+  const key = resolvedCustomUrl
+    ? `custom:${resolvedCustomUrl}:${mapType}`
+    : `${materialId}:${mapType}`;
   const existing = baseTextureCache.get(key);
   if (existing) {
     // Refresh LRU order
@@ -37,7 +44,7 @@ function loadAuthenticatedTexture(
     }
   }
 
-  const url = getMaterialMapUrl(materialId, mapType);
+  const url = resolvedCustomUrl ?? getMaterialMapUrl(materialId!, mapType);
   const promise = (async () => {
     try {
       const resp = await fetch(url, { credentials: "include" });
@@ -78,11 +85,12 @@ function resolveThreeWrapping(mode?: string): THREE.Wrapping {
 }
 
 export async function createConfiguredMaterialTexture(
-  materialId: string,
+  materialId: string | null | undefined,
   mapType: PbrMapKind,
-  uv: UvMappingConfig
+  uv: UvMappingConfig,
+  customUrl?: string | null
 ): Promise<THREE.Texture | null> {
-  const base = await loadAuthenticatedTexture(materialId, mapType);
+  const base = await loadAuthenticatedTexture(materialId, mapType, customUrl);
   if (!base || !base.image) return null;
 
   const cloned = new THREE.Texture(base.image);

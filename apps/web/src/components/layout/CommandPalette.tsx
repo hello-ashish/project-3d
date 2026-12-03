@@ -11,9 +11,11 @@ import {
   LayoutTemplate,
   Library,
   Maximize2,
+  Moon,
   Plus,
   Search,
   Sparkles,
+  Sun,
   UserCheck,
 } from "lucide-react";
 
@@ -26,6 +28,7 @@ import {
   useProjectsQuery,
 } from "@/lib/queries";
 import { useWorkspaceStore } from "@/stores/workspace-store";
+import { useThemeStore } from "@/stores/theme-store";
 import { useToast } from "@/components/ui/Toast";
 
 interface CommandItem {
@@ -63,6 +66,8 @@ export function CommandPalette({
   const toggleFullscreenMode = useWorkspaceStore((s) => s.toggleFullscreenMode);
   const setSelectedNodeId = useWorkspaceStore((s) => s.setSelectedNodeId);
   const setImportModelModalOpen = useWorkspaceStore((s) => s.setImportModelModalOpen);
+  const theme = useThemeStore((s) => s.theme);
+  const toggleTheme = useThemeStore((s) => s.toggleTheme);
 
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -115,6 +120,19 @@ export function CommandPalette({
 
   const commands = useMemo<CommandItem[]>(() => {
     const items: CommandItem[] = [
+      {
+        id: "act-toggle-theme",
+        group: "Actions",
+        label: theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode",
+        subtitle: "Toggle studio interface appearance theme",
+        icon:
+          theme === "light" ? (
+            <Moon className="h-4 w-4 text-stark-accent" />
+          ) : (
+            <Sun className="h-4 w-4 text-amber-400" />
+          ),
+        run: toggleTheme,
+      },
       {
         id: "act-new-project",
         group: "Actions",
@@ -322,9 +340,11 @@ export function CommandPalette({
     setLeftTab,
     setRightTab,
     setSelectedNodeId,
+    theme,
     toast,
     toggleFullscreenMode,
     toggleRightPanel,
+    toggleTheme,
   ]);
 
   if (!open) return null;

@@ -45,9 +45,8 @@ def _publish_job_event(redis_client: Any, job_id: str, payload: dict[str, Any]) 
         logger.warning("Failed to publish reconstruction SSE event for job=%s: %s", job_id, exc)
 
 
-@worker_ready.connect
-def publish_worker_capabilities(**_: Any) -> None:
-    """Cache worker hardware/COLMAP/Open3D capabilities in Redis when worker boots."""
+def refresh_worker_capabilities() -> dict[str, Any] | None:
+    """Detect and cache worker hardware/COLMAP/Open3D capabilities in Redis."""
     try:
         from app.services.redis_client import get_redis_client
 
@@ -64,8 +63,16 @@ def publish_worker_capabilities(**_: Any) -> None:
             caps.open3d_version,
             caps.cuda_available,
         )
+        return caps.model_dump(by_alias=True)
     except Exception as exc:
-        logger.warning("Unable to publish worker capabilities on startup: %s", exc)
+        logger.warning("Unable to publish worker capabilities: %s", exc)
+        return None
+
+
+@worker_ready.connect
+def publish_worker_capabilities(**_: Any) -> None:
+    """Cache worker hardware/COLMAP/Open3D capabilities in Redis when worker boots."""
+    refresh_worker_capabilities()
 
 
 @celery_app.task(name="reconstruction.run_job", bind=True)
@@ -89,6 +96,7 @@ def run_reconstruction_job(self: Task, job_id_str: str, run_id_str: str) -> dict
     session_factory = get_session_factory()
     storage = get_storage_adapter()
     redis_client = get_redis_client()
+    refresh_worker_capabilities()
     worker_id = f"{socket.gethostname()}:{self.request.id or 'local'}"
 
     def update_state(stage: str, progress: float, message: str) -> None:
@@ -255,6 +263,31 @@ def run_reconstruction_job(self: Task, job_id_str: str, run_id_str: str) -> dict
             outputs = engine.execute(ctx)
             if outputs.quality_report is not None and ai_report is not None and outputs.quality_report.ai_analysis is None:
                 outputs.quality_report.ai_analysis = ai_report
+
+            has_valid_pcd = bool(
+                outputs.post_processed_point_count > 0
+                and outputs.processed_point_cloud_ply_path is not None
+                and outputs.processed_point_cloud_ply_path.is_file()
+                and outputs.processed_point_cloud_ply_path.stat().st_size > 0
+            )
+            has_valid_glb = bool(
+                outputs.mesh_triangle_count > 0
+                and outputs.mesh_glb_path is not None
+                and outputs.mesh_glb_path.is_file()
+                and outputs.mesh_glb_path.stat().st_size >= 12
+                and outputs.mesh_glb_path.read_bytes()[:4] == b"glTF"
+            )
+            if not has_valid_pcd and not has_valid_glb:
+                raise ReconstructionError(
+                    "Reconstruction produced empty geometry output (0 points and 0 triangles).",
+                    stage="post_processing",
+                )
+            if outputs.mesh_glb_path is not None and outputs.mesh_glb_path.is_file():
+                if outputs.mesh_glb_path.stat().st_size < 12 or outputs.mesh_glb_path.read_bytes()[:4] != b"glTF":
+                    raise ReconstructionError(
+                        "Generated mesh.glb failed glTF binary header validation.",
+                        stage="mesh_generation",
+                    )
 
             # Upload all generated output artifacts to StorageAdapter
             def _upload_file(path: Path | None, key_suffix: str, content_type: str) -> str | None:
